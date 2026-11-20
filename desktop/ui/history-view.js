@@ -27,7 +27,7 @@
     const copy = el("button", { class: "link", text: "COPY" });
     copy.onclick = async () => {
       try {
-        await GF.call("history_copy", { id: entry.id });
+        await GF.call("history_copy_text", { text: entry.text || "" });
         copy.textContent = "COPIED";
       } catch (err) {
         copy.textContent = GF.isMissing(err) ? "COPY UNAVAILABLE" : "COPY FAILED";
@@ -48,26 +48,6 @@
       acts.append(toggle);
     }
 
-    const del = el("button", { class: "link", text: "DELETE" });
-    del.onclick = () => {
-      acts.replaceChildren(
-        el("span", { class: "problem", text: "Delete this transcript? It can't be recovered." }),
-        el("button", {
-          class: "link", text: "YES, DELETE",
-          onclick: async () => {
-            try {
-              await GF.call("history_delete", { id: entry.id });
-              card.remove();
-              if (onChange) onChange();
-            } catch (err) {
-              acts.replaceChildren(el("span", { class: "problem", text: `Couldn't delete: ${err}` }));
-            }
-          },
-        }),
-        el("button", { class: "link", text: "KEEP", onclick: () => onChange && onChange() }),
-      );
-    };
-    acts.append(del);
 
     const meta = [
       el("span", { class: "kind", text: isMeeting ? "MEETING" : "DICTATION" }),
@@ -77,7 +57,6 @@
     ];
     card.append(...[
       el("div", { class: "meta" }, meta),
-      isMeeting && entry.title ? el("div", { class: "label", text: entry.title }) : null,
       el("div", { class: "text", text: entry.text || "" }),
       acts,
     ].filter(Boolean));
@@ -91,10 +70,12 @@
     let page;
     try {
       page = await GF.call("history_query", {
-        query: state.query || null,
-        kind: state.kind || null,
-        offset: state.entries.length,
-        limit: PAGE,
+        query: {
+          text: state.query || null,
+          kind: state.kind || null,
+          offset: state.entries.length,
+          limit: PAGE,
+        },
       });
     } catch (err) {
       more.hidden = true;
@@ -151,8 +132,10 @@
   const msg = document.getElementById("history-msg");
   async function exportAs(format) {
     try {
-      const { path } = await GF.call("history_export", { format });
-      GF.say(msg, `Exported to ${path}`);
+      const path = await GF.call("history_export", { format, tzOffsetMin: GF.tzOffsetMin() });
+      msg.replaceChildren(`Exported to ${path} `,
+        el("button", { class: "link", text: "SHOW IN FINDER", onclick: () => GF.call("history_reveal", { path }) }));
+      msg.classList.remove("err");
     } catch (err) {
       GF.say(msg, GF.isMissing(err) ? "Export isn't available in this version yet." : `Export failed: ${err}`, true);
     }

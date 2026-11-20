@@ -70,7 +70,7 @@
   async function renderPast() {
     const box = document.getElementById("meeting-list");
     try {
-      const page = await GF.call("history_query", { kind: "meeting", offset: 0, limit: 10 });
+      const page = await GF.call("history_query", { query: { kind: "meeting", offset: 0, limit: 10 } });
       box.replaceChildren(
         ...(page.entries.length
           ? page.entries.map((e) => GF.renderEntry(e, renderPast))

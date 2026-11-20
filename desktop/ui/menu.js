@@ -41,6 +41,8 @@ GF.clock = (ms) => {
   const body = `${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
   return h ? `${h}:${body}` : body;
 };
+// Current UTC offset in minutes (east positive), as the history API expects.
+GF.tzOffsetMin = () => -new Date().getTimezoneOffset();
 GF.entryTime = (e) => e.started_ms || e.ended_ms || (e.ts ? e.ts * 1000 : 0);
 GF.dayKey = (ms) => {
   const d = new Date(ms);

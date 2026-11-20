@@ -22,9 +22,9 @@
     const today = new Date();
     today.setHours(12, 0, 0, 0);
     const start = new Date(today);
-    start.setDate(start.getDate() - (days.length ? days.length - 1 : 83));
+    start.setDate(start.getDate() - (days.length ? days.length - 1 : 29));
     start.setDate(start.getDate() - start.getDay()); // back to Sunday
-    const grid = el("div", { class: "tiles", role: "img", "aria-label": "Daily dictation over the last 12 weeks" });
+    const grid = el("div", { class: "tiles", role: "img", "aria-label": "Daily dictation over the last 30 days" });
     for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
       const key = GF.dayKey(d.getTime());
       const info = byDay.get(key);
@@ -48,7 +48,7 @@
     const box = document.getElementById("stats");
     let s;
     try {
-      s = await GF.call("stats_summary");
+      s = await GF.call("history_stats", { tzOffsetMin: GF.tzOffsetMin() });
     } catch (err) {
       if (GF.isMissing(err)) {
         return GF.unavailable(box, "Voice stats aren't available in this version yet.");
@@ -59,18 +59,18 @@
     box.replaceChildren(
       el("div", { class: "statgrid" },
         stat("STREAK", GF.num(s.current_streak_days), days(s.current_streak_days)),
-        stat("BEST", GF.num(s.longest_streak_days), days(s.longest_streak_days)),
+        stat("BEST", GF.num(s.best_streak_days), days(s.best_streak_days)),
         stat("WORDS", GF.num(s.total_words)),
         stat("WPM", s.wpm === null || s.wpm === undefined ? "—" : Math.round(s.wpm),
           s.wpm_entries ? `from ${GF.num(s.wpm_entries)}` : "no timed dictations")),
-      el("h2", { text: "LAST 12 WEEKS" }),
-      tiles(s.days || []),
+      el("h2", { text: "LAST 30 DAYS" }),
+      tiles((s.recent_days || []).map((d) => ({ day: d.date, words: d.words, entries: d.entries }))),
       legend(),
-      s.definitions
-        ? el("dl", { class: "defs" },
-            el("div", {}, el("dt", { text: "WPM: " }), el("dd", { text: s.definitions.wpm })),
-            el("div", {}, el("dt", { text: "Streak: " }), el("dd", { text: s.definitions.streak })))
-        : null,
+      el("dl", { class: "defs" },
+        el("div", {}, el("dt", { text: "WPM: " }),
+          el("dd", { text: "words ÷ minutes of recorded dictation audio (pauses included). Meetings and older entries without timing don't count." })),
+        el("div", {}, el("dt", { text: "Streak: " }),
+          el("dd", { text: "days in a row with at least one dictation or meeting, ending today, or yesterday if you haven't dictated yet today." }))),
     );
   }
 
@@ -78,19 +78,20 @@
     const box = document.getElementById("home-today");
     let page;
     try {
-      page = await GF.call("history_query", { offset: 0, limit: 20 });
+      const midnight = new Date();
+      midnight.setHours(0, 0, 0, 0);
+      page = await GF.call("history_query", { query: { offset: 0, limit: 5, from_ms: midnight.getTime() } });
     } catch (err) {
       if (GF.isMissing(err)) return GF.unavailable(box, "Dictation history isn't available in this version yet. Recent dictations are in the menu-bar menu.");
       return GF.unavailable(box, `Couldn't load history: ${err}`);
     }
-    const today = GF.dayKey(Date.now());
-    const items = page.entries.filter((e) => GF.dayKey(GF.entryTime(e)) === today).slice(0, 5);
+    const items = page.entries;
     if (!items.length) {
       box.replaceChildren(el("div", { class: "empty", text: "Nothing yet today. Hold your shortcut and speak." }));
       return;
     }
     box.replaceChildren(...items.map((e) => GF.renderEntry(e, renderToday)));
-    if (page.entries.length) {
+    if (page.total > items.length) {
       box.append(el("button", { class: "link", text: "See all history ▸", onclick: () => GF.show("history") }));
     }
   }
