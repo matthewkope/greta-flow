@@ -120,7 +120,10 @@ fn history_entry(record: &MeetingRecord) -> crate::history::Entry {
 pub(crate) fn finish_on_exit(app: &AppHandle) {
     if app.state::<AppState>().meeting.is_active() {
         match finish(app) {
-            Ok(record) => log::info!("meeting saved on exit ({} segments)", record.segments.len()),
+            Ok(record) => {
+                crate::history::flush();
+                log::info!("meeting saved on exit ({} segments)", record.segments.len())
+            }
             Err(e) => log::warn!("meeting not saved on exit: {e}"),
         }
     }

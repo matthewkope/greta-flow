@@ -680,6 +680,13 @@ pub fn append_entry(entry: Entry) {
         log::warn!("history queue full or unavailable");
     }
 }
+/// Wait until every entry queued before this call has been written.
+pub fn flush() {
+    let (tx, rx) = mpsc::channel();
+    if owner().send(Command::Recent(0, tx)).is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
 pub fn clear() {
     let (tx, rx) = mpsc::channel();
     if owner().send(Command::Clear(tx)).is_ok() {
