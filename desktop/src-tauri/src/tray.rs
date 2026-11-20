@@ -152,6 +152,13 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     model_menu.append(&PredefinedMenuItem::separator(app)?)?;
     model_menu.append(&MenuItem::with_id(
         app,
+        "cycle-model",
+        "Next Installed Model",
+        true,
+        None::<&str>,
+    )?)?;
+    model_menu.append(&MenuItem::with_id(
+        app,
         "browse-models",
         "Browse Models on Hugging Face…",
         true,
@@ -334,6 +341,12 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     }
     if id == "add-hotkey" {
         open_hotkey_window(app);
+        return;
+    }
+    if id == "cycle-model" {
+        if let Err(e) = crate::models::models_cycle(app.clone()) {
+            log::warn!("{e}");
+        }
         return;
     }
     if id == "browse-models" {

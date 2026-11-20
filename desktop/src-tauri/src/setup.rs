@@ -214,10 +214,10 @@ pub(crate) fn set_dock_icon() {
     }
 }
 
-/// Native, screen-centered open panel for choosing a Whisper model file from
-/// anywhere on disk. Runs on the main thread (where menu events fire) so the
-/// modal panel can present and center correctly for an accessory app.
-pub(crate) fn pick_model_file(app: &AppHandle) {
+/// Native, screen-centered open panel for choosing a speech-model file from
+/// anywhere on disk. Runs on the main thread (where menu events and window
+/// commands fire) so the modal panel can present and center correctly.
+pub(crate) fn choose_model_file() -> Option<String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSArray, NSString};
@@ -225,24 +225,30 @@ pub(crate) fn pick_model_file(app: &AppHandle) {
     activate_app();
     let Some(mtm) = MainThreadMarker::new() else {
         log::error!("model picker must run on the main thread");
-        return;
+        return None;
     };
 
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseFiles(true);
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
-    let exts =
-        NSArray::from_retained_slice(&[NSString::from_str("bin"), NSString::from_str("gguf")]);
+    let exts = NSArray::from_retained_slice(&[NSString::from_str("bin")]);
     #[allow(deprecated)] // setAllowedContentTypes needs UTType; extensions are simpler here
     panel.setAllowedFileTypes(Some(&exts));
     panel.center();
 
-    if panel.runModal() == NSModalResponseOK {
-        if let Some(url) = panel.URLs().firstObject() {
-            if let Some(path) = url.path() {
-                set_model(app, &path.to_string());
-            }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let url = panel.URLs().firstObject()?;
+    url.path().map(|path| path.to_string())
+}
+
+/// Tray "Model from File…": add the chosen file to the model list and use it.
+pub(crate) fn pick_model_file(app: &AppHandle) {
+    if let Some(path) = choose_model_file() {
+        if let Err(e) = crate::models::register_and_select(app, &path) {
+            log::error!("model file rejected: {e}");
         }
     }
 }

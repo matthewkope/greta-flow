@@ -18,6 +18,7 @@ mod locks;
 mod maintenance;
 mod metrics;
 mod model;
+mod models;
 mod parakeet;
 mod profile;
 mod self_test;
@@ -117,7 +118,15 @@ fn main() {
             commands::menu_copy_recent,
             commands::menu_clear_history,
             commands::menu_quit,
-            commands::menu_close
+            commands::menu_close,
+            models::models_state,
+            models::models_add_path,
+            models::models_pick_file,
+            models::models_remove,
+            models::models_select,
+            models::models_cycle,
+            models::summary_model_set_path,
+            models::summary_model_clear
         ])
         .manage(AppState {
             recorder: audio::Recorder::spawn(),

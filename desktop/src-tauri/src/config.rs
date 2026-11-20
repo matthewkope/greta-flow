@@ -53,6 +53,14 @@ pub struct Config {
     /// Idle tray badge: "dark" (white art on black) or "light" (black on
     /// white). Clicking the tray icon toggles and saves this.
     pub icon_theme: String,
+    /// Speech-recognition models the user installed manually, by absolute
+    /// path. Parakeet v2 is always available and stays the default; these are
+    /// extra entries the user can switch or cycle between.
+    pub asr_models: Vec<ModelEntry>,
+    /// Optional local summary model path. Kept separate from speech
+    /// recognition; this build validates and records it but has no summary
+    /// runtime, so it is never executed.
+    pub summary_model: Option<String>,
     /// Keep unknown keys (e.g. the Python app's settings) intact on save.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -80,9 +88,20 @@ impl Default for Config {
             active_profile: None,
             app_profiles: Default::default(),
             icon_theme: "dark".into(),
+            asr_models: Vec::new(),
+            summary_model: None,
             extra: serde_json::Map::new(),
         }
     }
+}
+
+/// A manually installed speech-recognition model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEntry {
+    /// Display name chosen by the user (defaults to the file name).
+    pub label: String,
+    /// Absolute path to the model file.
+    pub path: String,
 }
 
 pub fn config_path() -> PathBuf {
