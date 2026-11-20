@@ -1,4 +1,4 @@
-//! Speech-model registry and the separate summary-model setting.
+//! Speech-model registry and the summary-model folder picker.
 //!
 //! Parakeet v2 is built in and stays the default. Users add other speech
 //! models by pointing at files they installed themselves; only whisper.cpp
@@ -54,46 +54,6 @@ pub fn inspect_asr_file(path: &str) -> Result<PathBuf, String> {
             "This is a GGUF file (llama.cpp format), which the speech engine can't load. {SUPPORTED}"
         )),
         _ => Err(format!("This isn't a whisper.cpp ggml model. {SUPPORTED}")),
-    }
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct SummaryStatus {
-    pub path: Option<String>,
-    /// "none", "missing", or "no-runtime".
-    pub state: &'static str,
-    pub detail: String,
-}
-
-/// Describe the configured summary model. This build has no summary runtime,
-/// so a valid file is recorded but never run.
-pub fn summary_status(path: Option<&str>) -> SummaryStatus {
-    let Some(path) = path else {
-        return SummaryStatus {
-            path: None,
-            state: "none",
-            detail: "No summary model set. Meeting summaries and action items are off.".into(),
-        };
-    };
-    let p = Path::new(path);
-    if !p.is_file() {
-        return SummaryStatus {
-            path: Some(path.into()),
-            state: "missing",
-            detail: format!("No file at {path}. Summaries are off."),
-        };
-    }
-    let format = match read_magic(p) {
-        Ok(m) if &m == GGUF_MAGIC => "GGUF model file",
-        Ok(_) => "file of unknown format",
-        Err(_) => "unreadable file",
-    };
-    SummaryStatus {
-        path: Some(path.into()),
-        state: "no-runtime",
-        detail: format!(
-            "Saved ({format}). Summaries stay off: this version has no local summary engine to run it."
-        ),
     }
 }
 
@@ -184,7 +144,7 @@ pub struct ModelsState {
     ready: bool,
     can_cycle: bool,
     rows: Vec<ModelRow>,
-    summary: SummaryStatus,
+    summary: crate::summary::SummaryRuntimeStatus,
 }
 
 fn label_for(cfg: &Config, id: &str) -> String {
@@ -249,7 +209,7 @@ fn build_state(cfg: &Config, active: &str, ready: bool) -> ModelsState {
         ready,
         can_cycle: next_model(&ids, active).is_some(),
         rows,
-        summary: summary_status(cfg.summary_model.as_deref()),
+        summary: crate::summary::runtime_status(cfg),
     }
 }
 
@@ -349,36 +309,22 @@ pub(crate) fn models_cycle(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub(crate) fn summary_model_set_path(
-    app: AppHandle,
-    path: String,
-) -> Result<SummaryStatus, String> {
-    let path = path.trim().to_string();
-    let p = Path::new(&path);
-    if !p.is_absolute() {
-        return Err("Use a full path that starts with /.".into());
-    }
-    if !p.is_file() {
-        return Err(format!("No file at {path}."));
-    }
-    let canonical = p
-        .canonicalize()
-        .map_err(|_| format!("No file at {path}."))?
-        .to_string_lossy()
-        .to_string();
-    update_config(&app, |cfg| {
-        cfg.summary_model = Some(canonical.clone());
-        Ok(())
-    })?;
-    Ok(summary_status(Some(&canonical)))
-}
-
-#[tauri::command]
 pub(crate) fn summary_model_clear(app: AppHandle) -> Result<(), String> {
     update_config(&app, |cfg| {
         cfg.summary_model = None;
         Ok(())
     })
+}
+
+/// Native folder picker for a local MLX summary model folder.
+#[tauri::command]
+pub(crate) fn summary_model_pick_folder(
+    app: AppHandle,
+) -> Result<Option<crate::summary::SummaryModelInfo>, String> {
+    let Some(path) = crate::setup::choose_summary_folder() else {
+        return Ok(None);
+    };
+    crate::meeting_cmds::summary_model_set_path(app, path).map(Some)
 }
 
 #[cfg(test)]
@@ -476,20 +422,6 @@ mod tests {
         );
         assert_eq!(next_model(&ids[..1], DEFAULT_MODEL), None);
         assert_eq!(next_model(&[], DEFAULT_MODEL), None);
-    }
-
-    #[test]
-    fn summary_model_is_recorded_but_never_claimed_runnable() {
-        assert_eq!(summary_status(None).state, "none");
-        assert_eq!(summary_status(Some("/no/such/file.gguf")).state, "missing");
-        let dir = temp_dir();
-        let gguf = file(&dir, "s.gguf", b"GGUF");
-        let status = summary_status(Some(&gguf));
-        assert_eq!(status.state, "no-runtime");
-        assert!(
-            status.detail.contains("GGUF") && status.detail.contains("no local summary engine")
-        );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

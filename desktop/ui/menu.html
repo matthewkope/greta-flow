@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Greta Flow</title>
     <link rel="stylesheet" href="menu.css" />
+    <link rel="stylesheet" href="meeting.css" />
   </head>
   <body>
     <div class="titlebar" data-tauri-drag-region></div>
@@ -63,11 +64,7 @@
         <!-- MEETINGS: explicit start/stop, timestamped transcript -->
         <section class="view" id="view-meetings" hidden>
           <h1>MEETINGS</h1>
-          <div id="meeting-live"></div>
-          <h2>SUMMARY &amp; ACTION ITEMS</h2>
-          <div id="meeting-summary"></div>
-          <h2>PAST MEETINGS</h2>
-          <div id="meeting-list"></div>
+          <div id="meeting-root"></div>
         </section>
 
         <!-- DICTIONARY and SPOKEN SHORTCUTS: panel content is owned by
@@ -76,12 +73,12 @@
         <section class="view" id="view-dictionary" hidden>
           <h1>DICTIONARY</h1>
           <p class="lede">Words Greta should always spell your way, like names it mishears.</p>
-          <div id="dictionary-panel" data-fallback></div>
+          <div id="dictionary-panel"></div>
         </section>
         <section class="view" id="view-spoken" hidden>
           <h1>SPOKEN SHORTCUTS</h1>
           <p class="lede">Say a short phrase, like "my email", and Greta types the text or link you set.</p>
-          <div id="spoken-panel" data-fallback></div>
+          <div id="spoken-panel"></div>
         </section>
 
         <!-- MODELS: speech models + separate summary model -->
@@ -104,9 +101,13 @@
           <p class="lede">Used only for meeting summaries and action items. Separate from speech recognition.</p>
           <div id="summary-status"></div>
           <div class="row">
-            <input class="field" id="summary-path" placeholder="/path/to/summary-model" aria-label="Summary model file path" />
-            <button class="btn" id="summary-save">Save path</button>
+            <button class="btn" id="summary-pick">Choose model folder…</button>
+            <button class="btn" id="summary-download">Download (2.26 GB)</button>
             <button class="btn" id="summary-clear">Clear</button>
+          </div>
+          <div class="row">
+            <input class="field" id="summary-path" placeholder="/path/to/mlx-model-folder" aria-label="Summary model folder path" />
+            <button class="btn" id="summary-save">Save</button>
           </div>
           <div class="msg" id="summary-msg" role="status"></div>
         </section>
@@ -130,6 +131,7 @@
     <script src="menu.js"></script>
     <script src="home.js"></script>
     <script src="history-view.js"></script>
+    <script src="meeting.js"></script>
     <script src="meetings.js"></script>
     <script src="models.js"></script>
     <script src="dictionary.js"></script>

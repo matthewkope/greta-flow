@@ -57,11 +57,27 @@
     document.getElementById("model-rows").replaceChildren(...s.rows.map(row));
     document.getElementById("model-cycle").disabled = !s.can_cycle;
     const sum = s.summary;
+    const ok = sum.state === "ready" || sum.state === "loading";
     document.getElementById("summary-status").replaceChildren(
       el("div", { class: "item static" },
-        el("span", { class: "bullet", text: sum.path ? "•" : "×" }),
+        el("span", { class: "bullet", text: ok ? "▸" : "×" }),
         el("span", { class: "label" }, sum.path || "No summary model set",
-          el("div", { class: sum.state === "missing" ? "problem" : "small", text: sum.detail }))));
+          el("div", { class: ok || sum.state === "none" ? "small" : "problem", text: sum.detail })),
+        el("span", { class: "note", text: sum.state.toUpperCase() })));
+  }
+
+  let downloadTimer = null;
+  async function downloadProgress() {
+    const d = await GF.call("summary_model_download_state");
+    const button = document.getElementById("summary-download");
+    button.disabled = d.active;
+    if (d.active) {
+      const pct = d.total ? Math.floor((d.bytes / d.total) * 100) : 0;
+      GF.say(smsg(), `Downloading… ${pct}%`);
+    } else {
+      clearInterval(downloadTimer);
+      downloadTimer = null;
+    }
   }
 
   document.getElementById("model-cycle").onclick = async () => {
@@ -104,6 +120,28 @@
       render();
     } catch (err) {
       GF.say(smsg(), String(err), true);
+    }
+  };
+  document.getElementById("summary-pick").onclick = async () => {
+    try {
+      const info = await GF.call("summary_model_pick_folder");
+      if (info) GF.say(smsg(), `Saved ${info.path}.`);
+      render();
+    } catch (err) {
+      GF.say(smsg(), String(err), true);
+    }
+  };
+  document.getElementById("summary-download").onclick = async () => {
+    clearInterval(downloadTimer);
+    downloadTimer = setInterval(downloadProgress, 500);
+    try {
+      await GF.call("summary_model_download");
+      GF.say(smsg(), "Downloaded and verified.");
+    } catch (err) {
+      GF.say(smsg(), String(err), true);
+    } finally {
+      await downloadProgress();
+      render();
     }
   };
   document.getElementById("summary-clear").onclick = async () => {

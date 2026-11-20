@@ -218,6 +218,14 @@ pub(crate) fn set_dock_icon() {
 /// anywhere on disk. Runs on the main thread (where menu events and window
 /// commands fire) so the modal panel can present and center correctly.
 pub(crate) fn choose_model_file() -> Option<String> {
+    choose_path(false)
+}
+
+pub(crate) fn choose_summary_folder() -> Option<String> {
+    choose_path(true)
+}
+
+fn choose_path(folder: bool) -> Option<String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSArray, NSString};
@@ -229,12 +237,14 @@ pub(crate) fn choose_model_file() -> Option<String> {
     };
 
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseFiles(true);
-    panel.setCanChooseDirectories(false);
+    panel.setCanChooseFiles(!folder);
+    panel.setCanChooseDirectories(folder);
     panel.setAllowsMultipleSelection(false);
-    let exts = NSArray::from_retained_slice(&[NSString::from_str("bin")]);
-    #[allow(deprecated)] // setAllowedContentTypes needs UTType; extensions are simpler here
-    panel.setAllowedFileTypes(Some(&exts));
+    if !folder {
+        let exts = NSArray::from_retained_slice(&[NSString::from_str("bin")]);
+        #[allow(deprecated)] // setAllowedContentTypes needs UTType; extensions are simpler here
+        panel.setAllowedFileTypes(Some(&exts));
+    }
     panel.center();
 
     if panel.runModal() != NSModalResponseOK {

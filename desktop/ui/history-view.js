@@ -1,4 +1,4 @@
-// HISTORY: searchable, day-grouped transcripts with copy, delete and export.
+// HISTORY: searchable, day-grouped transcripts with copy and export.
 (() => {
   const { el } = GF;
   const PAGE = 50;
@@ -17,7 +17,7 @@
   }
 
   // Shared with HOME and MEETINGS.
-  GF.renderEntry = (entry, onChange) => {
+  GF.renderEntry = (entry) => {
     const when = GF.entryTime(entry);
     const isMeeting = entry.kind === "meeting";
     const hasSegments = Array.isArray(entry.segments) && entry.segments.length > 0;
@@ -107,7 +107,7 @@
         day = label;
         nodes.push(el("div", { class: "day", text: label }));
       }
-      nodes.push(GF.renderEntry(entry, () => load(true)));
+      nodes.push(GF.renderEntry(entry));
     }
     list.replaceChildren(...nodes);
   }

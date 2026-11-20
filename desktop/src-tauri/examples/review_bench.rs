@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/dictionary.rs"]
+mod dictionary;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/history.rs"]
@@ -14,6 +16,8 @@ mod locks;
 mod parakeet;
 #[path = "../src/profile.rs"]
 mod profile;
+#[path = "../src/stats.rs"]
+mod stats;
 #[path = "../src/streaming.rs"]
 mod streaming;
 #[path = "../src/transcribe.rs"]

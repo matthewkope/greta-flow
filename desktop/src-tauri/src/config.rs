@@ -40,9 +40,14 @@ pub struct Config {
     /// Format spoken lists ("one, ... two, ..." / "first, ... second, ...")
     /// as numbered lines.
     pub auto_lists: bool,
-    /// Personal dictionary: names and jargon to bias recognition toward,
+    /// Glossary: names and jargon whose casing is protected in output,
     /// e.g. ["Greta Flow", "Tauri", "Kope"].
     pub vocabulary: Vec<String>,
+    /// Global corrections applied after recognition: explicit misheard
+    /// variants -> one canonical spelling.
+    pub dictionary: Vec<crate::dictionary::DictionaryEntry>,
+    /// Global whole-phrase expansions, e.g. "my email" -> an address.
+    pub spoken_shortcuts: Vec<crate::dictionary::SpokenShortcut>,
     pub history: crate::history::Policy,
     pub streaming: bool,
     pub profile: crate::profile::Profile,
@@ -57,9 +62,9 @@ pub struct Config {
     /// path. Parakeet v2 is always available and stays the default; these are
     /// extra entries the user can switch or cycle between.
     pub asr_models: Vec<ModelEntry>,
-    /// Optional local summary model path. Kept separate from speech
-    /// recognition; this build validates and records it but has no summary
-    /// runtime, so it is never executed.
+    /// Local MLX folder used for meeting summaries; unset until the user
+    /// downloads or chooses one.
+    #[serde(default)]
     pub summary_model: Option<String>,
     /// Keep unknown keys (e.g. the Python app's settings) intact on save.
     #[serde(flatten)]
@@ -81,6 +86,8 @@ impl Default for Config {
             remove_fillers: true,
             auto_lists: true,
             vocabulary: vec!["Gretchen Flow".into()],
+            dictionary: Vec::new(),
+            spoken_shortcuts: Vec::new(),
             history: Default::default(),
             streaming: false,
             profile: Default::default(),
@@ -123,6 +130,10 @@ impl Config {
         }
         cfg.profile.vocabulary.extend(self.vocabulary.clone());
         cfg.vocabulary = cfg.profile.vocabulary.clone();
+        cfg.profile.personal = crate::dictionary::Personal {
+            dictionary: self.dictionary.clone(),
+            shortcuts: self.spoken_shortcuts.clone(),
+        };
         cfg
     }
     pub fn load() -> Self {
@@ -139,6 +150,18 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Write the file atomically and report failures.
+    pub fn try_save(&self) -> std::io::Result<()> {
+        let path = config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json + "\n")?;
+        std::fs::rename(&tmp, &path)
+    }
+
     pub fn save(&self) {
         let path = config_path();
         if let Some(parent) = path.parent() {
@@ -153,6 +176,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_limit_round_trips_and_keep_all_persists_as_null() {
+        assert_eq!(
+            serde_json::from_str::<Config>("{}")
+                .unwrap()
+                .history
+                .max_entries,
+            None
+        );
+        let mut cfg = Config::default();
+        cfg.history.max_entries = Some(200);
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.history.max_entries, Some(200));
+        cfg.history.max_entries = None;
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert!(json["history"]["max_entries"].is_null());
+        let back: Config = serde_json::from_value(json).unwrap();
+        assert_eq!(back.history.max_entries, None);
+    }
     #[test]
     fn new_config_defaults_to_parakeet() {
         assert_eq!(Config::default().model, DEFAULT_MODEL);

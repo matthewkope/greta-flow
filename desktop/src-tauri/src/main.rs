@@ -10,12 +10,16 @@
 mod audio;
 mod bindings;
 mod config;
+mod dictionary;
 mod engine;
 mod history;
+mod history_cmds;
 mod inject;
 mod lists;
 mod locks;
 mod maintenance;
+mod meeting;
+mod meeting_notes;
 mod metrics;
 mod model;
 mod models;
@@ -23,7 +27,10 @@ mod parakeet;
 mod profile;
 mod self_test;
 mod session;
+mod stats;
 mod streaming;
+mod summary;
+mod system_audio;
 mod transcribe;
 
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -31,7 +38,9 @@ use std::sync::{Arc, Mutex};
 
 mod commands;
 mod dictation;
+mod dictionary_commands;
 mod hotkey;
+mod meeting_cmds;
 mod setup;
 mod setup_status;
 mod tray;
@@ -62,6 +71,8 @@ struct AppState {
     cfg: Mutex<config::Config>,
     /// Full texts behind the tray's "Recent" items, newest first.
     history_items: Mutex<Vec<String>>,
+    /// The single meeting slot; dictation is refused while it is active.
+    meeting: meeting::Controller,
 }
 
 fn main() {
@@ -125,8 +136,31 @@ fn main() {
             models::models_remove,
             models::models_select,
             models::models_cycle,
-            models::summary_model_set_path,
-            models::summary_model_clear
+            models::summary_model_clear,
+            models::summary_model_pick_folder,
+            dictionary_commands::dictionary_state,
+            dictionary_commands::dictionary_save,
+            meeting_cmds::meeting_state,
+            meeting_cmds::meeting_start,
+            meeting_cmds::meeting_stop,
+            meeting_cmds::meeting_list,
+            meeting_cmds::meeting_get,
+            meeting_cmds::meeting_delete,
+            meeting_cmds::meeting_copy,
+            meeting_cmds::meeting_open_window,
+            meeting_cmds::meeting_summarize,
+            meeting_cmds::summary_status,
+            meeting_cmds::summary_model_set_path,
+            meeting_cmds::summary_model_download,
+            meeting_cmds::summary_model_download_state,
+            history_cmds::history_retention,
+            history_cmds::history_set_keep_all,
+            history_cmds::history_query,
+            history_cmds::history_stats,
+            history_cmds::history_export,
+            history_cmds::history_reveal,
+            history_cmds::history_copy_text,
+            history_cmds::open_history_window
         ])
         .manage(AppState {
             recorder: audio::Recorder::spawn(),
@@ -145,6 +179,7 @@ fn main() {
             active_model: Mutex::new(cfg.model.clone()),
             cfg: Mutex::new(cfg),
             history_items: Mutex::new(Vec::new()),
+            meeting: meeting::Controller::default(),
         })
         .setup(move |app| setup::initialize(app, startup_plan))
         .build(tauri::generate_context!());
@@ -166,7 +201,10 @@ fn main() {
         // Clicking the app icon (Finder/Dock/Launchpad) while it's already
         // running re-opens the standalone window.
         tauri::RunEvent::Reopen { .. } => setup::open_main_window(app),
-        tauri::RunEvent::Exit => log::info!("exiting"),
+        tauri::RunEvent::Exit => {
+            meeting_cmds::finish_on_exit(app);
+            log::info!("exiting");
+        }
         _ => {}
     });
 }

@@ -12,6 +12,10 @@ pub(crate) fn start_recording(app: &AppHandle) {
     if state.processing.load(Ordering::SeqCst) || state.recording.load(Ordering::SeqCst) {
         return;
     }
+    if state.meeting.is_active() {
+        log::info!("dictation is unavailable while a meeting is recording");
+        return;
+    }
     if !state.engine_ready.load(Ordering::SeqCst) {
         log::warn!("no model loaded; opening setup");
         show_setup(app);
@@ -22,7 +26,11 @@ pub(crate) fn start_recording(app: &AppHandle) {
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     {
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
-        if state.processing.load(Ordering::SeqCst) || state.recording.swap(true, Ordering::SeqCst) {
+        // Meetings reserve their slot under this same lock.
+        if state.meeting.is_active()
+            || state.processing.load(Ordering::SeqCst)
+            || state.recording.swap(true, Ordering::SeqCst)
+        {
             return;
         }
         let id = sessions.begin();
@@ -60,6 +68,7 @@ pub(crate) fn start_recording(app: &AppHandle) {
             target,
             cfg: cfg.clone(),
             completed: std::time::Instant::now(),
+            bundle,
         };
         let _ = context_tx.send(context);
         let _ = config_tx.send(cfg);
@@ -112,6 +121,7 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
         if seconds < 0.3 {
             return;
         }
+        let audio_ms = recording.samples.len() as u64 * 1000 / u64::from(recording.sample_rate);
         if recording.samples.iter().any(|v| !v.is_finite()) {
             timing.emit("capture_limit_or_invalid_audio");
             return;
@@ -127,6 +137,10 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
             .sessions
             .lock_repair(|sessions| sessions.cancel())
             .retain_audio(id, &samples);
+        state
+            .sessions
+            .lock_repair(|sessions| sessions.cancel())
+            .set_audio_ms(id, audio_ms);
         let cfg = match state
             .sessions
             .lock_repair(|sessions| sessions.cancel())
@@ -233,9 +247,9 @@ pub(crate) fn deliver_result(
         timing.mark("release_to_inserted");
         timing.inserted();
     }
-    if let Some(text) = retained {
+    if let Some(retained) = retained {
         let persistence = std::time::Instant::now();
-        history::append(&text);
+        history::append_entry(history_entry(retained));
         timing.stage("persistence_enqueue", persistence);
         let handle = app.clone();
         std::thread::spawn(move || refresh_menu(&handle));
@@ -248,4 +262,20 @@ pub(crate) fn deliver_result(
             "recoverable"
         }
     }
+}
+
+/// Build the history entry for a delivered or recoverable dictation. Duration
+/// fields are only those measured for this capture.
+fn history_entry(r: session::Retained) -> history::Entry {
+    let mut entry = history::Entry::new(
+        history::Kind::Dictation,
+        r.started_ms,
+        r.ended_ms.unwrap_or(r.started_ms),
+        r.audio_ms.unwrap_or(0),
+        r.text,
+    );
+    entry.ended_ms = r.ended_ms;
+    entry.audio_ms = r.audio_ms;
+    entry.app_bundle = r.app_bundle;
+    entry
 }

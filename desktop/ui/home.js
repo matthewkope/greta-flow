@@ -90,7 +90,7 @@
       box.replaceChildren(el("div", { class: "empty", text: "Nothing yet today. Hold your shortcut and speak." }));
       return;
     }
-    box.replaceChildren(...items.map((e) => GF.renderEntry(e, renderToday)));
+    box.replaceChildren(...items.map((e) => GF.renderEntry(e)));
     if (page.total > items.length) {
       box.append(el("button", { class: "link", text: "See all history ▸", onclick: () => GF.show("history") }));
     }

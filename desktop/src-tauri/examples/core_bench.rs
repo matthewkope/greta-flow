@@ -5,6 +5,8 @@
 mod audio;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/dictionary.rs"]
+mod dictionary;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/history.rs"]
@@ -15,16 +17,31 @@ mod inject;
 mod lists;
 #[path = "../src/locks.rs"]
 mod locks;
+#[path = "../src/meeting.rs"]
+mod meeting;
+#[path = "../src/meeting_notes.rs"]
+mod meeting_notes;
 #[path = "../src/metrics.rs"]
 mod metrics;
+#[path = "../src/model.rs"]
+#[allow(dead_code)]
+mod model;
 #[path = "../src/parakeet.rs"]
 mod parakeet;
 #[path = "../src/profile.rs"]
 mod profile;
 #[path = "../src/session.rs"]
 mod session;
+#[path = "../src/stats.rs"]
+mod stats;
 #[path = "../src/streaming.rs"]
 mod streaming;
+#[path = "../src/summary.rs"]
+#[allow(dead_code)]
+mod summary;
+#[path = "../src/system_audio.rs"]
+#[allow(dead_code)]
+mod system_audio;
 #[path = "../src/transcribe.rs"]
 mod transcribe;
 

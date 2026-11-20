@@ -640,7 +640,10 @@ mod tests {
             .deliver(id, "a\nb".into(), |_, text| target.insert(&backend, text))
             .is_err());
         assert_eq!(sessions.recovery().as_deref(), Some("a\nb"));
-        assert_eq!(sessions.take_history(id).as_deref(), Some("a\nb"));
+        assert_eq!(
+            sessions.take_history(id).map(|r| r.text).as_deref(),
+            Some("a\nb")
+        );
         assert!(sessions
             .deliver(id, "a\nb".into(), |_, _| panic!("must not retry"))
             .is_err());
