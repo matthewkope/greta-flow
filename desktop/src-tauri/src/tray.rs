@@ -2,7 +2,9 @@
 use crate::commands::open_models_page;
 use crate::hotkey::MAX_SHORTCUTS;
 use crate::locks::MutexExt;
-use crate::setup::{open_hotkey_window, pick_model_file, reload_config, set_model, show_setup};
+use crate::setup::{
+    open_hotkey_window, open_main_window_at, pick_model_file, reload_config, set_model, show_setup,
+};
 use crate::{config, history, inject, model, AppState};
 use std::sync::atomic::Ordering;
 use tauri::image::Image;
@@ -37,6 +39,16 @@ pub(crate) const MODEL_CHOICES: &[(&str, &str)] = &[
     ("large-v3-turbo", "Large v3 Turbo — 1.6 GB, max accuracy"),
     ("small", "Small — 466 MB, lighter"),
     ("base", "Base — 142 MB, fastest"),
+];
+
+/// Tray items that open the main window on a section: (menu id, label).
+/// The id after "open-" is the window's section name.
+const WINDOW_ITEMS: &[(&str, &str)] = &[
+    ("open-home", "Open Greta Flow…"),
+    ("open-history", "History…"),
+    ("open-meetings", "Meeting Notes…"),
+    ("open-dictionary", "Personal Dictionary…"),
+    ("open-spoken", "Spoken Shortcuts…"),
 ];
 
 /// Apply a tray state on the main thread (AppKit UI is not thread-safe).
@@ -173,7 +185,7 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     )?)?;
     menu.append(&model_menu)?;
 
-    let hotkey_menu = Submenu::with_id(app, "hotkey-menu", "Shortcuts", true)?;
+    let hotkey_menu = Submenu::with_id(app, "hotkey-menu", "Push-to-Talk Keys", true)?;
     let mut hotkey_slots = Vec::new();
     for i in 0..MAX_SHORTCUTS {
         let item = MenuItem::with_id(app, format!("hotkey-slot-{i}"), "—", false, None::<&str>)?;
@@ -184,6 +196,11 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     let hotkey_add = MenuItem::with_id(app, "add-hotkey", "Add Shortcut…", true, None::<&str>)?;
     hotkey_menu.append(&hotkey_add)?;
     menu.append(&hotkey_menu)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    for (id, label) in WINDOW_ITEMS {
+        menu.append(&MenuItem::with_id(app, *id, *label, true, None::<&str>)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
 
     menu.append(&MenuItem::with_id(
         app,
@@ -341,6 +358,10 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     }
     if id == "add-hotkey" {
         open_hotkey_window(app);
+        return;
+    }
+    if let Some(view) = id.strip_prefix("open-") {
+        open_main_window_at(app, Some(view));
         return;
     }
     if id == "cycle-model" {

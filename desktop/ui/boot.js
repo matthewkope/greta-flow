@@ -1,4 +1,19 @@
-// Start on HOME, keep the recording badge current, and fill the status line.
+// Any section whose panel script isn't present gets a plain notice instead
+// of an empty page. Then start on HOME, keep the recording badge current,
+// and fill the status line.
+for (const tab of document.querySelectorAll(".tab")) {
+  const name = tab.dataset.view;
+  if (GF.views[name]) continue;
+  const slot = document.querySelector(`#view-${name} [data-fallback]`);
+  if (slot) {
+    GF.views[name] = {
+      show: () => GF.unavailable(slot, "This section isn't available in this version yet."),
+    };
+  }
+}
+// The tray opens the window on a section via #name, or with a "show-view"
+// event when the window is already open.
 GF.refresh();
-GF.show("home");
+GF.show(location.hash.slice(1) || "home");
+listen("show-view", (event) => GF.show(String(event.payload)));
 GF.startMeetingPolling();

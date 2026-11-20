@@ -262,25 +262,38 @@ pub(crate) fn open_url(url: &str) {
 
 /// show()/set_focus() after centering it.
 pub(crate) fn open_main_window(app: &AppHandle) {
+    open_main_window_at(app, None);
+}
+
+/// Open (or focus) the main window, optionally on one section ("history",
+/// "dictionary", …). Unknown names fall back to HOME in the window itself.
+pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
+    use tauri::Emitter;
     activate_app();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
+        if let Some(view) = view {
+            let _ = window.emit("show-view", view);
+        }
         return;
     }
+    let page = match view {
+        Some(view) if view.bytes().all(|b| b.is_ascii_lowercase()) => format!("menu.html#{view}"),
+        _ => "menu.html".to_string(),
+    };
     // Native window with an overlay (transparent) title bar: keeps the dark
     // themed look while giving real traffic-light controls (close / minimize /
     // fullscreen) and native title-bar dragging.
-    let result =
-        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("menu.html".into()))
-            .title("Greta Flow")
-            .inner_size(780.0, 620.0)
-            .min_inner_size(420.0, 520.0)
-            .resizable(true)
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .focused(true)
-            .build();
+    let result = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(page.into()))
+        .title("Greta Flow")
+        .inner_size(780.0, 620.0)
+        .min_inner_size(420.0, 520.0)
+        .resizable(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .focused(true)
+        .build();
     match result {
         Ok(window) => {
             let _ = window.center();

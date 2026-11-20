@@ -18,6 +18,8 @@
           <button class="tab" role="tab" data-view="home" aria-selected="true"><span class="cursor"></span>HOME</button>
           <button class="tab" role="tab" data-view="history" aria-selected="false"><span class="cursor"></span>HISTORY</button>
           <button class="tab" role="tab" data-view="meetings" aria-selected="false"><span class="cursor"></span>MEETINGS<span class="badge" id="rec-badge" hidden>● REC</span></button>
+          <button class="tab" role="tab" data-view="dictionary" aria-selected="false"><span class="cursor"></span>DICTIONARY</button>
+          <button class="tab" role="tab" data-view="spoken" aria-selected="false"><span class="cursor"></span>SHORTCUTS</button>
           <button class="tab" role="tab" data-view="models" aria-selected="false"><span class="cursor"></span>MODELS</button>
           <button class="tab" role="tab" data-view="settings" aria-selected="false"><span class="cursor"></span>SETTINGS</button>
         </div>
@@ -68,6 +70,20 @@
           <div id="meeting-list"></div>
         </section>
 
+        <!-- DICTIONARY and SPOKEN SHORTCUTS: panel content is owned by
+             dictionary.js / spoken.js, which register GF.views.dictionary and
+             GF.views.spoken and render into these sections. -->
+        <section class="view" id="view-dictionary" hidden>
+          <h1>DICTIONARY</h1>
+          <p class="lede">Words Greta should always spell your way, like names it mishears.</p>
+          <div id="dictionary-panel" data-fallback></div>
+        </section>
+        <section class="view" id="view-spoken" hidden>
+          <h1>SPOKEN SHORTCUTS</h1>
+          <p class="lede">Say a short phrase, like "my email", and Greta types the text or link you set.</p>
+          <div id="spoken-panel" data-fallback></div>
+        </section>
+
         <!-- MODELS: speech models + separate summary model -->
         <section class="view" id="view-models" hidden>
           <h1>MODELS</h1>
@@ -98,7 +114,7 @@
         <!-- SETTINGS: shortcuts and maintenance -->
         <section class="view" id="view-settings" hidden>
           <h1>SETTINGS</h1>
-          <h2>SHORTCUTS</h2>
+          <h2>PUSH-TO-TALK KEYS</h2>
           <div id="hotkeys"></div>
           <div class="item" id="hotkey-record"><span class="bullet">+</span><span class="label">add shortcut…</span></div>
           <h2>APP</h2>
@@ -116,6 +132,8 @@
     <script src="history.js"></script>
     <script src="meetings.js"></script>
     <script src="models.js"></script>
+    <script src="dictionary.js"></script>
+    <script src="spoken.js"></script>
     <script src="boot.js"></script>
   </body>
 </html>

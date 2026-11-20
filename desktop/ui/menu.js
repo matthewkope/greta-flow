@@ -62,7 +62,7 @@ GF.num = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleStrin
 // ---- tabs ----
 let current = "home";
 GF.show = (name) => {
-  if (!document.getElementById(`view-${name}`)) return;
+  if (!document.getElementById(`view-${name}`)) name = "home";
   const prev = GF.views[current];
   if (prev && prev.hide && name !== current) prev.hide();
   current = name;
