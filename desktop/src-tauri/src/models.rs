@@ -92,7 +92,7 @@ pub fn summary_status(path: Option<&str>) -> SummaryStatus {
         path: Some(path.into()),
         state: "no-runtime",
         detail: format!(
-            "Saved ({format}). Summaries stay off: this build has no local summary engine to run it."
+            "Saved ({format}). Summaries stay off: this version has no local summary engine to run it."
         ),
     }
 }

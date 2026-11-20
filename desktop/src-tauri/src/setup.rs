@@ -274,8 +274,9 @@ pub(crate) fn open_main_window(app: &AppHandle) {
     let result =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("menu.html".into()))
             .title("Greta Flow")
-            .inner_size(440.0, 620.0)
-            .resizable(false)
+            .inner_size(780.0, 620.0)
+            .min_inner_size(420.0, 520.0)
+            .resizable(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .focused(true)
