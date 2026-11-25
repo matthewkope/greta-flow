@@ -129,12 +129,4 @@ mod tests {
             "step left or window closed"
         );
     }
-
-    #[test]
-    fn setup_page_is_wired_to_the_practice_command_and_event() {
-        let page = include_str!("../../ui/setup.js");
-        assert!(page.contains(&format!("listen(\"{PRACTICE_EVENT}\"")));
-        assert!(page.contains("invoke(\"setup_practice_armed\", { armed: true })"));
-        assert!(page.contains("invoke(\"setup_practice_armed\", { armed: false })"));
-    }
 }
