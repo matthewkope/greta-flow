@@ -290,8 +290,8 @@ pub(crate) struct MainWindowSpec {
 }
 
 pub(crate) const MAIN_WINDOW_SPEC: MainWindowSpec = MainWindowSpec {
-    width: 649.0,
-    height: 602.0,
+    width: 650.0,
+    height: 650.0,
     min_width: 420.0,
     min_height: 520.0,
     resizable: true,
@@ -682,9 +682,9 @@ mod main_window_spec_tests {
 
     #[test]
     fn main_window_defaults_match_measured_floating_size() {
-        // Oracle: the captain's measured window (649 x 602 logical points), floating.
-        assert_eq!(MAIN_WINDOW_SPEC.width, 649.0);
-        assert_eq!(MAIN_WINDOW_SPEC.height, 602.0);
+        // Oracle: the captain's stated size (650 x 650 logical points), floating.
+        assert_eq!(MAIN_WINDOW_SPEC.width, 650.0);
+        assert_eq!(MAIN_WINDOW_SPEC.height, 650.0);
         assert!(MAIN_WINDOW_SPEC.always_on_top);
         assert!(MAIN_WINDOW_SPEC.resizable);
     }
