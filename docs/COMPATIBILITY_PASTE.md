@@ -57,7 +57,10 @@ logs `ignoring unavailable ... shortcut` and keeps running, and pressing the
 chord dictates into that other build and its history. A release or test build
 also reacts to any bare modifier it watches (Fn/Globe, Ctrl, Cmd, Alt or
 Shift set as its hotkey) even when that modifier is part of the experiment's
-chord. See the live procedure for how to choose and confirm the accelerator.
+chord, or part of any other chord: with a bare Cmd hotkey in toggle mode, for
+example, pressing Cmd+C or Cmd+Tab to prepare the trial starts that build's
+recorder, and releasing Cmd does not stop it. See the live procedure for how
+to choose and confirm the accelerator and how to prepare without such keys.
 
 Reading the clipboard snapshot may additionally
 cause macOS (15.4 and later) to show a paste-access prompt for this new app
@@ -351,14 +354,23 @@ The authorized attempt, and nothing more:
    or test) nor any bare modifier such a build watches (Fn/Globe, Ctrl, Cmd,
    Alt or Shift set as its hotkey); if no other build is running, there is
    nothing to conflict with. Confirm registration without pressing the chord:
-   the experiment's startup log must contain no `ignoring unavailable ...
-   shortcut` line. Do not do a practice dictation to check it. If ownership of
-   the chord is uncertain in any way, stop before the attempt and report to
-   MAIN.
+   the experiment's startup banner (`Gretchen Flow starting (model: ...,
+   shortcuts: ..., mode: ...)`) must list exactly the intended accelerator,
+   and that startup must log neither `ignoring invalid Dictate shortcut` nor
+   `ignoring unavailable Dictate shortcut`. Do not do a practice dictation to
+   check it. If ownership of the chord is uncertain in any way, stop before
+   the attempt and report to MAIN.
 3. At the coordinated start, the user copies known, disposable text (for
-   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents.
+   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. If any other
+   Greta Flow build is running with a bare-modifier hotkey (Fn/Globe, Ctrl,
+   Cmd, Alt or Shift), do not use keyboard chords that contain that modifier
+   while preparing: copy with the mouse (Edit > Copy or the context menu),
+   not Cmd+C. If that cannot be avoided, stop before the trial and report to
+   MAIN.
 4. Focus an empty, unsent, current compose field in the new Teams client
-   (`com.microsoft.teams2`) in a disposable chat. Do not press Return.
+   (`com.microsoft.teams2`) in a disposable chat, by clicking, not with
+   Cmd+Tab or another chord containing such a watched modifier. Do not press
+   Return.
 5. Do not copy anything, in any app, during the attempt.
 6. Dictate once. There is no retry, automatic or manual, within this
    authorization. No practice dictation, in setup or elsewhere, and no other
@@ -367,13 +379,23 @@ The authorized attempt, and nothing more:
    **stop**: choose neither a persistent nor a one-time grant (no "Allow",
    "Always Allow" or "Allow Paste"), do not retry, and report the exact
    prompt text to MAIN for a user decision. No such grant is authorized.
-7. Record the outcome line, what the compose field contains and what the
-   clipboard contains. Record the `compatibility_paste_cleanup` log line only
-   if cleanup ran (a lease existed); a paste refused before the clipboard was
-   written, for example for an unsupported clipboard format, has no cleanup:
-   record the refusal message and "no cleanup" instead. Do not wait for a
-   cleanup line that will not come, and do not retry to obtain one. Leave the
-   message unsent.
+7. Record the outcome line first.
+   - If it is `compatibility_paste_sent_unconfirmed`, do **not** look at or
+     paste the clipboard yet: an inspection before cleanup would itself
+     request the transcript and change the result. Wait for the final
+     `compatibility_paste_cleanup` line (normally about 1.5–2 s after the
+     paste, later if the app is busy) and record it. Only then record what
+     the compose field and the clipboard contain.
+   - If the paste was refused before the clipboard was written (for example
+     an unsupported clipboard format), there is no cleanup: record the
+     refusal message and "no cleanup", then what the compose field and the
+     clipboard contain. Do not wait for a cleanup line that will not come,
+     and do not retry to obtain one.
+   - If the paste was refused after the clipboard was written but before the
+     chord, cleanup has already run and its line is already logged: record
+     it, then what the compose field and the clipboard contain.
+
+   Leave the message unsent.
 
 Any other live case (other Teams fields, password fields, other apps,
 repeated dictations, real clipboard contents) is **NOT AUTHORIZED** and is
