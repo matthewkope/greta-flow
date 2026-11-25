@@ -307,7 +307,57 @@ pub(crate) enum MainWindowPlan {
     ShowExisting { emit_view: Option<String> },
 }
 
-pub(crate) fn main_window_plan(existing: bool, view: Option<&str>) -> MainWindowPlan {
+/// The user's last main-window size, in logical points. Size only: the window
+/// is still centered on open, and no position is stored.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WindowSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Larger than any display; anything bigger (or not finite) is not a size the
+/// user chose, so the default is used instead.
+const MAX_WINDOW_EDGE: f64 = 16384.0;
+
+impl MainWindowSpec {
+    /// This spec at a remembered size, held to the minimums. An unusable
+    /// remembered size leaves the default untouched.
+    fn with_size(self, size: Option<WindowSize>) -> Self {
+        let usable = |v: f64| v.is_finite() && v > 0.0 && v <= MAX_WINDOW_EDGE;
+        match size {
+            Some(WindowSize { width, height }) if usable(width) && usable(height) => Self {
+                width: width.max(self.min_width),
+                height: height.max(self.min_height),
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
+/// Stored beside config.json, so each build identity keeps its own size.
+fn window_size_path() -> std::path::PathBuf {
+    config::config_path().with_file_name("main-window.json")
+}
+
+fn read_window_size(path: &std::path::Path) -> Option<WindowSize> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_window_size(path: &std::path::Path, size: WindowSize) -> Result<(), String> {
+    std::fs::create_dir_all(path.parent().ok_or("missing window size directory")?)
+        .map_err(|e| e.to_string())?;
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, serde_json::to_vec(&size).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(temp, path).map_err(|e| e.to_string())
+}
+
+pub(crate) fn main_window_plan(
+    existing: bool,
+    view: Option<&str>,
+    remembered: Option<WindowSize>,
+) -> MainWindowPlan {
     if existing {
         return MainWindowPlan::ShowExisting {
             emit_view: view.map(str::to_string),
@@ -320,7 +370,7 @@ pub(crate) fn main_window_plan(existing: bool, view: Option<&str>) -> MainWindow
         _ => "menu.html".to_string(),
     };
     MainWindowPlan::Create {
-        spec: MAIN_WINDOW_SPEC,
+        spec: MAIN_WINDOW_SPEC.with_size(remembered),
         url,
     }
 }
@@ -329,7 +379,11 @@ pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
     use tauri::Emitter;
     activate_app();
     let existing = app.get_webview_window("main");
-    let (spec, page) = match main_window_plan(existing.is_some(), view) {
+    let remembered = existing
+        .is_none()
+        .then(|| read_window_size(&window_size_path()))
+        .flatten();
+    let (spec, page) = match main_window_plan(existing.is_some(), view, remembered) {
         MainWindowPlan::ShowExisting { emit_view } => {
             if let Some(window) = existing {
                 let _ = window.show();
@@ -360,9 +414,41 @@ pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
             let _ = window.center();
             let _ = window.show();
             let _ = window.set_focus();
+            remember_window_size(&window);
         }
         Err(e) => log::error!("couldn't open main window: {e}"),
     }
+}
+
+/// Track the window's logical size while it is open (not fullscreen or
+/// minimized) and store the last one when it closes, so the next window,
+/// in this run or after a relaunch, opens at that size.
+fn remember_window_size(window: &tauri::WebviewWindow) {
+    let last = Arc::new(std::sync::Mutex::new(None::<WindowSize>));
+    let tracked = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Resized(size) => {
+            let normal = !tracked.is_fullscreen().unwrap_or(false)
+                && !tracked.is_minimized().unwrap_or(false);
+            if normal && size.width > 0 && size.height > 0 {
+                if let Ok(scale) = tracked.scale_factor() {
+                    let logical = size.to_logical::<f64>(scale);
+                    *last.lock_recover() = Some(WindowSize {
+                        width: logical.width,
+                        height: logical.height,
+                    });
+                }
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            if let Some(size) = last.lock_recover().take() {
+                if let Err(e) = write_window_size(&window_size_path(), size) {
+                    log::warn!("couldn't save the window size: {e}");
+                }
+            }
+        }
+        _ => {}
+    });
 }
 
 pub(crate) fn show_setup(app: &AppHandle) {
@@ -633,7 +719,9 @@ pub(crate) fn initialize(
     // appearing after first use.
     request_startup_permissions(app.handle());
 
-    if setup_status::setup_saved_step().ok().flatten().is_some() {
+    // Reopen setup at launch only when its own Relaunch button asked for it.
+    // A missing model still opens setup from load_engine_async.
+    if setup_status::take_relaunch_request() {
         open_setup_window(app.handle());
     }
     load_engine_async(app.handle().clone());
@@ -711,7 +799,7 @@ mod main_window_spec_tests {
     #[test]
     fn new_window_is_created_at_650_square_floating_and_resizable() {
         // Oracle: the captain's stated default (650 x 650, floating, resizable, min 420 x 520).
-        match main_window_plan(false, None) {
+        match main_window_plan(false, None, None) {
             MainWindowPlan::Create { spec, url } => {
                 assert_eq!((spec.width, spec.height), (650.0, 650.0));
                 assert_eq!((spec.min_width, spec.min_height), (420.0, 520.0));
@@ -724,7 +812,7 @@ mod main_window_spec_tests {
 
     #[test]
     fn new_window_url_carries_only_valid_view_names() {
-        let url = |v| match main_window_plan(false, Some(v)) {
+        let url = |v| match main_window_plan(false, Some(v), None) {
             MainWindowPlan::Create { url, .. } => url,
             other => panic!("expected Create, got {other:?}"),
         };
@@ -736,11 +824,11 @@ mod main_window_spec_tests {
     #[test]
     fn existing_window_is_shown_without_resizing() {
         assert_eq!(
-            main_window_plan(true, None),
+            main_window_plan(true, None, None),
             MainWindowPlan::ShowExisting { emit_view: None }
         );
         assert_eq!(
-            main_window_plan(true, Some("meetings")),
+            main_window_plan(true, Some("meetings"), None),
             MainWindowPlan::ShowExisting {
                 emit_view: Some("meetings".to_string())
             }
@@ -751,7 +839,7 @@ mod main_window_spec_tests {
     fn main_window_defaults_match_measured_floating_size() {
         // Oracle: the captain's stated size (650 x 650 logical points), floating.
         // Checked through the plan a new window is created from.
-        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None, None) else {
             panic!("a new main window is created when none exists");
         };
         assert_eq!(spec, MAIN_WINDOW_SPEC);
@@ -788,8 +876,68 @@ mod main_window_spec_tests {
     }
 
     #[test]
+    fn reopened_window_uses_the_last_size_the_user_chose() {
+        let size = |width, height| Some(super::WindowSize { width, height });
+        let spec = |remembered| match main_window_plan(false, None, remembered) {
+            MainWindowPlan::Create { spec, .. } => spec,
+            other => panic!("unexpected plan {other:?}"),
+        };
+        // First open (nothing stored) keeps the declared default.
+        assert_eq!(spec(None), MAIN_WINDOW_SPEC);
+        let resized = spec(size(900.0, 720.5));
+        assert_eq!((resized.width, resized.height), (900.0, 720.5));
+        assert_eq!(
+            (resized.min_width, resized.always_on_top, resized.resizable),
+            (
+                MAIN_WINDOW_SPEC.min_width,
+                MAIN_WINDOW_SPEC.always_on_top,
+                MAIN_WINDOW_SPEC.resizable
+            )
+        );
+        // Held to the minimums; unusable values fall back to the default.
+        let small = spec(size(10.0, 10.0));
+        assert_eq!(
+            (small.width, small.height),
+            (MAIN_WINDOW_SPEC.min_width, MAIN_WINDOW_SPEC.min_height)
+        );
+        for (w, h) in [
+            (f64::NAN, 600.0),
+            (600.0, f64::INFINITY),
+            (0.0, 600.0),
+            (1e9, 600.0),
+        ] {
+            assert_eq!(spec(size(w, h)), MAIN_WINDOW_SPEC, "{w}x{h}");
+        }
+        // An open window is shown as it is: no size is applied.
+        assert_eq!(
+            main_window_plan(true, None, size(900.0, 720.0)),
+            MainWindowPlan::ShowExisting { emit_view: None }
+        );
+    }
+
+    #[test]
+    fn window_size_round_trips_through_its_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "gf-window-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        let path = dir.join("main-window.json");
+        assert_eq!(super::read_window_size(&path), None);
+        let size = super::WindowSize {
+            width: 812.0,
+            height: 700.0,
+        };
+        super::write_window_size(&path, size).unwrap();
+        assert_eq!(super::read_window_size(&path), Some(size));
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(super::read_window_size(&path), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn main_window_minimum_fits_within_default() {
-        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None, None) else {
             panic!("a new main window is created when none exists");
         };
         assert!(spec.min_width <= spec.width);

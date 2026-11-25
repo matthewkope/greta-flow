@@ -160,13 +160,87 @@ fn write_step(path: &std::path::Path, step: Option<String>) -> Result<(), String
 #[tauri::command]
 pub(crate) fn setup_relaunch(app: AppHandle, step: String) -> Result<(), String> {
     setup_save_step(Some(step))?;
+    mark_relaunch(&relaunch_path())?;
     app.request_restart();
     Ok(())
+}
+
+/// One-shot marker written only by setup's own "Relaunch Greta" button. A
+/// saved step alone just lets setup resume where it was when the user opens it
+/// again; it no longer reopens setup on every launch or app replacement.
+fn relaunch_path() -> std::path::PathBuf {
+    config::config_path().with_file_name("setup-relaunch")
+}
+
+fn mark_relaunch(path: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(path.parent().ok_or("missing setup directory")?)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(path, b"").map_err(|e| e.to_string())
+}
+
+/// Whether setup asked for this launch, consuming the request.
+pub(crate) fn take_relaunch_request() -> bool {
+    take_marker(&relaunch_path())
+}
+
+fn take_marker(path: &std::path::Path) -> bool {
+    std::fs::remove_file(path).is_ok()
+}
+
+/// A dictation key pressed before the engine is ready opens setup only when
+/// there is something to do there: no model on disk, or loading it failed.
+/// While a model is still loading (or before its first status) it does not.
+pub(crate) fn setup_needed_for_unready_engine(phase: Option<&str>) -> bool {
+    matches!(phase, Some("needs_model" | "failed"))
+}
+
+/// Current model load phase, if one was published.
+pub(crate) fn current_phase(app: &AppHandle) -> Option<String> {
+    app.state::<AppState>()
+        .model_status
+        .lock_recover()
+        .as_ref()
+        .map(|status| status.progress.phase.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_setup_relaunch_reopens_setup_and_only_once() {
+        let root = std::env::temp_dir().join(format!(
+            "gf-relaunch-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        let marker = root.join("setup-relaunch");
+        let step = root.join("setup-step.json");
+        // A step saved by navigating setup (or an older build) is not a request.
+        write_step(&step, Some("model".into())).unwrap();
+        assert!(!take_marker(&marker));
+        mark_relaunch(&marker).unwrap();
+        assert!(take_marker(&marker));
+        assert!(!take_marker(&marker), "consumed by the first launch");
+        // The saved step is kept so setup can still resume there when opened.
+        assert_eq!(read_step(&step).unwrap().as_deref(), Some("model"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn loading_model_does_not_open_setup_from_the_hotkey() {
+        for phase in [
+            None,
+            Some("queued"),
+            Some("preparing"),
+            Some("downloading"),
+            Some("ready"),
+        ] {
+            assert!(!setup_needed_for_unready_engine(phase), "{phase:?}");
+        }
+        for phase in ["needs_model", "failed"] {
+            assert!(setup_needed_for_unready_engine(Some(phase)));
+        }
+    }
     #[test]
     fn saved_step_survives_reopen_and_completion_clears_it() {
         let root = std::env::temp_dir().join(format!(

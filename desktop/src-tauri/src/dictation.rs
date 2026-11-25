@@ -17,8 +17,13 @@ pub(crate) fn start_recording(app: &AppHandle) {
         return;
     }
     if !state.engine_ready.load(Ordering::SeqCst) {
-        log::warn!("no model loaded; opening setup");
-        show_setup(app);
+        let phase = crate::setup_status::current_phase(app);
+        if crate::setup_status::setup_needed_for_unready_engine(phase.as_deref()) {
+            log::warn!("no model loaded; opening setup");
+            show_setup(app);
+        } else {
+            log::info!("speech model is still loading; dictation is not ready yet");
+        }
         return;
     }
     let snapshot = state.cfg.lock_recover().clone();

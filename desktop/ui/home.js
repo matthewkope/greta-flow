@@ -66,11 +66,6 @@
       el("h2", { text: "LAST 30 DAYS" }),
       tiles((s.recent_days || []).map((d) => ({ day: d.date, words: d.words, entries: d.entries }))),
       legend(),
-      el("dl", { class: "defs" },
-        el("div", {}, el("dt", { text: "WPM: " }),
-          el("dd", { text: "words ÷ minutes of recorded dictation audio (pauses included). Meetings and older entries without timing don't count." })),
-        el("div", {}, el("dt", { text: "Streak: " }),
-          el("dd", { text: "days in a row with at least one dictation or meeting, ending today, or yesterday if you haven't dictated yet today." }))),
     );
   }
 

@@ -55,12 +55,6 @@ async function renderStats() {
     tile(fmtInt(s.total_entries), "entries"),
   );
   const notes = [];
-  if (s.wpm != null) {
-    notes.push(`WPM: ${fmtInt(s.wpm_entries)} dictations over ${fmtDuration(s.wpm_audio_ms)} of recorded audio (pauses included).`);
-  }
-  if (s.legacy_entries) {
-    notes.push(`${fmtInt(s.legacy_entries)} older entries have no recorded duration and are left out of WPM.`);
-  }
   if (s.active_days) {
     notes.push(`${s.entries_per_active_day.toFixed(1)} entries per active day over ${days(s.active_days)}.`);
   }
