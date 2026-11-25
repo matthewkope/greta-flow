@@ -363,7 +363,11 @@ The authorized attempt, and nothing more:
    check it. If ownership of the chord is uncertain in any way, stop before
    the attempt and report to MAIN.
 3. At the coordinated start, the user copies known, disposable text (for
-   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. Always copy
+   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. Type the
+   marker into a new, empty plain-text document (TextEdit with Format > Make
+   Plain Text) and copy it from there, so the clipboard holds only plain
+   text; never copy it from a web page, chat or rich-text document, which can
+   add HTML, a source URL or other metadata. Always copy
    it with the mouse (Edit > Copy or the context menu), never with Cmd+C or
    another keyboard chord: any running build, including the experiment, may
    own that chord or watch one of its modifiers and would start recording
@@ -381,33 +385,25 @@ The authorized attempt, and nothing more:
    **stop**: choose neither a persistent nor a one-time grant (no "Allow",
    "Always Allow" or "Allow Paste"), do not retry, and report the exact
    prompt text to MAIN for a user decision. No such grant is authorized.
-7. Record evidence. Evidence is **only** the outcome line, the cleanup
-   status, and match / no match against the known disposable expected text.
-   Never record, transcribe or screenshot raw clipboard or compose-field
-   contents.
-   - If the outcome is `compatibility_paste_sent_unconfirmed`, do **not** look
-     at or paste the clipboard yet: an inspection before cleanup would itself
-     request the transcript and change the result. Wait for the final
-     `compatibility_paste_cleanup` line (normally about 1.5–2 s after the
-     paste, later if the app is busy) and record its `restore` value.
-   - If the paste was refused before the clipboard was written (for example
-     an unsupported clipboard format), there is no cleanup: record the
-     refusal message and "no cleanup". Do not wait for a cleanup line that
-     will not come, and do not retry to obtain one.
-   - If the paste was refused after the clipboard was written but before the
-     chord, cleanup has already run and its line is already logged: record
-     its `restore` value.
-   - Compose field: record only whether it shows the agreed phrase (match),
-     is empty, or shows anything else (no match). Do not read further,
-     transcribe or capture it.
-   - Clipboard: only when the cleanup status is `Restored`, or there was no
-     cleanup, is it known to hold the disposable marker; record only match /
-     no match against that marker. For any other status (`LeftUserCopy`,
-     `Unrequested`, `WriteFailed`), or whenever the contents are unknown
-     (lost ownership, unexpected compose-field text), **stop**: do not
-     inspect, copy, paste or transcribe the clipboard or field, take no
-     revealing screenshots, and report only the status to MAIN. There is no
-     permission to examine intervening data.
+7. Record evidence: the outcome line and, if cleanup ran, the `restore`
+   value of the `compatibility_paste_cleanup` line. Nothing else is read.
+   - Never open, paste, copy or otherwise read the clipboard, take
+     screenshots, or query field contents through Accessibility. A cleanup
+     result describes Greta's earlier write, not what the clipboard holds
+     now: record clipboard restoration as **UNVERIFIED**.
+   - If the outcome is `compatibility_paste_sent_unconfirmed`, wait for the
+     final cleanup line (normally about 1.5–2 s after the paste, later if the
+     app is busy) before doing anything else. If the paste was refused, a
+     cleanup line exists only if the clipboard had been written; do not wait
+     for one otherwise, and do not retry to obtain one.
+   - Stop conditions first: if anything interrupted the attempt, anything
+     may have been copied during it, the cleanup status is anything other
+     than `Restored`, or the compose field may hold anything unexpected,
+     record the field as "unverified" and stop without looking at it.
+   - Only when none of those apply may the user, voluntarily, report whether
+     the visible text in the (previously empty, unsent) Teams compose field
+     matches the agreed disposable phrase: "match" or "no match", nothing
+     more. Never transcribe or capture it.
 
    Leave the message unsent.
 

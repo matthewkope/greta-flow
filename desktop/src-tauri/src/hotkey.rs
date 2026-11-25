@@ -155,22 +155,27 @@ pub(crate) fn remove_shortcut(app: &AppHandle, accel: &str) {
     }
 }
 
-/// The compatibility paste experiment build is accelerator-only: it never
-/// opens the global Fn/flagsChanged event tap, so it never asks for Input
-/// Monitoring. Release and test builds are unchanged.
-pub(crate) fn fn_listener_enabled() -> bool {
-    !cfg!(feature = "compatpaste-build")
+/// Start the bare-modifier listener, except in the compatibility paste
+/// experiment build: it is accelerator-only, never opens the global
+/// Fn/flagsChanged event tap and so never asks for Input Monitoring. Release
+/// and test builds are unchanged.
+pub(crate) fn spawn_fn_listener(app: AppHandle) {
+    start_fn_listener(move || spawn_fn_tap(app));
+}
+
+fn start_fn_listener(start: impl FnOnce()) {
+    if cfg!(feature = "compatpaste-build") {
+        log::info!("compatibility paste experiment: accelerator-only, no Fn event tap");
+        return;
+    }
+    start();
 }
 
 /// Watch bare-modifier hotkeys (Fn/Globe, Ctrl, Cmd, Alt, Shift) globally —
 /// none of them can be registered shortcuts. A minimal CGEventTap on
 /// flagsChanged events only — no keyboard-layout lookups, so it's safe off
 /// the main thread. Always running; only acts on flags in `watched_flags`.
-pub(crate) fn spawn_fn_listener(app: AppHandle) {
-    if !fn_listener_enabled() {
-        log::info!("compatibility paste experiment: accelerator-only, no Fn event tap");
-        return;
-    }
+fn spawn_fn_tap(app: AppHandle) {
     use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
     use core_graphics::event::{
         CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
@@ -253,9 +258,11 @@ mod tests {
     fn only_the_experiment_build_skips_the_fn_event_tap() {
         // The experiment is accelerator-only; release and test builds keep
         // the Fn listener (and its Input Monitoring use) unchanged.
+        let starts = std::cell::Cell::new(0);
+        super::start_fn_listener(|| starts.set(starts.get() + 1));
         #[cfg(feature = "compatpaste-build")]
-        assert!(!super::fn_listener_enabled());
+        assert_eq!(starts.get(), 0);
         #[cfg(not(feature = "compatpaste-build"))]
-        assert!(super::fn_listener_enabled());
+        assert_eq!(starts.get(), 1);
     }
 }
