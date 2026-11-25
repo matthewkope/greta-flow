@@ -24,8 +24,8 @@ desktop/scripts/compatpaste-build.sh
 ```
 
 The script pins `CARGO_TARGET_DIR` to `desktop/src-tauri/target`, runs `cargo
-tauri build --features compatpaste-build --config tauri.compatpaste.conf.json
---bundles app`, and signs that bundle with the existing identity whose full
+tauri build --features compatpaste-build --config tauri.compatpaste.conf.json`
+(the experiment config's only bundle target is `app`), and signs that bundle with the existing identity whose full
 common name is exactly `Gretchen Flow Signing`, by its hash. It stops before
 building if there is not exactly one such identity, and never creates or
 exports a certificate or key. It prints the designated requirement and the
@@ -59,7 +59,9 @@ also reacts to any bare modifier it watches (Fn/Globe, Ctrl, Cmd, Alt or
 Shift set as its hotkey) even when that modifier is part of the experiment's
 chord, or part of any other chord: with a bare Cmd hotkey in toggle mode, for
 example, pressing Cmd+C or Cmd+Tab to prepare the trial starts that build's
-recorder, and releasing Cmd does not stop it. See the live procedure for how
+recorder, and releasing Cmd does not stop it. An ordinary accelerator such as
+Cmd+C, owned by any running build (including the experiment), likewise starts
+that build's recorder instead of copying. See the live procedure for how
 to choose and confirm the accelerator and how to prepare without such keys.
 
 Reading the clipboard snapshot may additionally
@@ -361,39 +363,51 @@ The authorized attempt, and nothing more:
    check it. If ownership of the chord is uncertain in any way, stop before
    the attempt and report to MAIN.
 3. At the coordinated start, the user copies known, disposable text (for
-   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. If any other
-   Greta Flow build is running with a bare-modifier hotkey (Fn/Globe, Ctrl,
-   Cmd, Alt or Shift), do not use keyboard chords that contain that modifier
-   while preparing: copy with the mouse (Edit > Copy or the context menu),
-   not Cmd+C. If that cannot be avoided, stop before the trial and report to
-   MAIN.
+   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. Always copy
+   it with the mouse (Edit > Copy or the context menu), never with Cmd+C or
+   another keyboard chord: any running build, including the experiment, may
+   own that chord or watch one of its modifiers and would start recording
+   instead of copying. If that cannot be done, stop before the trial and
+   report to MAIN.
 4. Focus an empty, unsent, current compose field in the new Teams client
    (`com.microsoft.teams2`) in a disposable chat, by clicking, not with
-   Cmd+Tab or another chord containing such a watched modifier. Do not press
-   Return.
+   Cmd+Tab or any other keyboard chord. Do not press Return.
 5. Do not copy anything, in any app, during the attempt.
-6. Dictate once. There is no retry, automatic or manual, within this
+6. Dictate once, saying a known, disposable phrase agreed with MAIN in
+   advance (for example "disposable test phrase one"). There is no retry, automatic or manual, within this
    authorization. No practice dictation, in setup or elsewhere, and no other
    target.
    If macOS shows any paste-access or pasteboard privacy prompt for Greta,
    **stop**: choose neither a persistent nor a one-time grant (no "Allow",
    "Always Allow" or "Allow Paste"), do not retry, and report the exact
    prompt text to MAIN for a user decision. No such grant is authorized.
-7. Record the outcome line first.
-   - If it is `compatibility_paste_sent_unconfirmed`, do **not** look at or
-     paste the clipboard yet: an inspection before cleanup would itself
+7. Record evidence. Evidence is **only** the outcome line, the cleanup
+   status, and match / no match against the known disposable expected text.
+   Never record, transcribe or screenshot raw clipboard or compose-field
+   contents.
+   - If the outcome is `compatibility_paste_sent_unconfirmed`, do **not** look
+     at or paste the clipboard yet: an inspection before cleanup would itself
      request the transcript and change the result. Wait for the final
      `compatibility_paste_cleanup` line (normally about 1.5–2 s after the
-     paste, later if the app is busy) and record it. Only then record what
-     the compose field and the clipboard contain.
+     paste, later if the app is busy) and record its `restore` value.
    - If the paste was refused before the clipboard was written (for example
      an unsupported clipboard format), there is no cleanup: record the
-     refusal message and "no cleanup", then what the compose field and the
-     clipboard contain. Do not wait for a cleanup line that will not come,
-     and do not retry to obtain one.
+     refusal message and "no cleanup". Do not wait for a cleanup line that
+     will not come, and do not retry to obtain one.
    - If the paste was refused after the clipboard was written but before the
      chord, cleanup has already run and its line is already logged: record
-     it, then what the compose field and the clipboard contain.
+     its `restore` value.
+   - Compose field: record only whether it shows the agreed phrase (match),
+     is empty, or shows anything else (no match). Do not read further,
+     transcribe or capture it.
+   - Clipboard: only when the cleanup status is `Restored`, or there was no
+     cleanup, is it known to hold the disposable marker; record only match /
+     no match against that marker. For any other status (`LeftUserCopy`,
+     `Unrequested`, `WriteFailed`), or whenever the contents are unknown
+     (lost ownership, unexpected compose-field text), **stop**: do not
+     inspect, copy, paste or transcribe the clipboard or field, take no
+     revealing screenshots, and report only the status to MAIN. There is no
+     permission to examine intervening data.
 
    Leave the message unsent.
 

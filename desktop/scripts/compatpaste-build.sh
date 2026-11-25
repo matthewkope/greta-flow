@@ -40,7 +40,7 @@ IDENTITY_HASH="$IDENTITIES"
 
 echo "==> building (compatpaste-build)"
 ( cd "$TAURI_DIR" && cargo tauri build --features compatpaste-build \
-    --config tauri.compatpaste.conf.json --bundles app )
+    --config tauri.compatpaste.conf.json )
 
 echo "==> signing $APP_NAME with \"$CERT\" ($IDENTITY_HASH)"
 codesign --force --deep --options runtime \
