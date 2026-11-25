@@ -5,11 +5,7 @@
     "targets": [
       "app"
     ],
-    "resources": {
-      "../parakeet/staging/": "parakeet/"
-    },
     "macOS": {
-      "minimumSystemVersion": "14.0",
       "signingIdentity": "-"
     }
   }

@@ -49,7 +49,17 @@ Fn/flagsChanged event tap that release and test builds use for bare-modifier
 hotkeys, so the app itself never triggers an Input Monitoring request, and an
 Fn/Globe or bare-modifier hotkey does nothing in it. With an ordinary
 accelerator it needs only Accessibility and Microphone. Grant them by hand
-when a live run is approved. Reading the clipboard snapshot may additionally
+when a live run is approved.
+
+A separate bundle ID does not separate global hotkeys. If a release or test
+build is running and already owns the chosen accelerator, the experiment only
+logs `ignoring unavailable ... shortcut` and keeps running, and pressing the
+chord dictates into that other build and its history. A release or test build
+also reacts to any bare modifier it watches (Fn/Globe, Ctrl, Cmd, Alt or
+Shift set as its hotkey) even when that modifier is part of the experiment's
+chord. See the live procedure for how to choose and confirm the accelerator.
+
+Reading the clipboard snapshot may additionally
 cause macOS (15.4 and later) to show a paste-access prompt for this new app
 identity; that prompt is not approved (see the live procedure).
 
@@ -336,7 +346,15 @@ The authorized attempt, and nothing more:
 1. Do nothing until MAIN coordinates the start.
 2. Use the experiment build only, with `compatibility_paste` set to `true`
    in its own config and an ordinary accelerator hotkey (not Fn/Globe, so no
-   Input Monitoring grant is needed).
+   Input Monitoring grant is needed). The accelerator must conflict with
+   neither the hotkeys of any other Greta Flow build that is running (release
+   or test) nor any bare modifier such a build watches (Fn/Globe, Ctrl, Cmd,
+   Alt or Shift set as its hotkey); if no other build is running, there is
+   nothing to conflict with. Confirm registration without pressing the chord:
+   the experiment's startup log must contain no `ignoring unavailable ...
+   shortcut` line. Do not do a practice dictation to check it. If ownership of
+   the chord is uncertain in any way, stop before the attempt and report to
+   MAIN.
 3. At the coordinated start, the user copies known, disposable text (for
    example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents.
 4. Focus an empty, unsent, current compose field in the new Teams client
@@ -349,8 +367,13 @@ The authorized attempt, and nothing more:
    **stop**: choose neither a persistent nor a one-time grant (no "Allow",
    "Always Allow" or "Allow Paste"), do not retry, and report the exact
    prompt text to MAIN for a user decision. No such grant is authorized.
-7. Record the outcome line, the cleanup log line, what the compose field
-   contains and what the clipboard contains. Leave the message unsent.
+7. Record the outcome line, what the compose field contains and what the
+   clipboard contains. Record the `compatibility_paste_cleanup` log line only
+   if cleanup ran (a lease existed); a paste refused before the clipboard was
+   written, for example for an unsupported clipboard format, has no cleanup:
+   record the refusal message and "no cleanup" instead. Do not wait for a
+   cleanup line that will not come, and do not retry to obtain one. Leave the
+   message unsent.
 
 Any other live case (other Teams fields, password fields, other apps,
 repeated dictations, real clipboard contents) is **NOT AUTHORIZED** and is

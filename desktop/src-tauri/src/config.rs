@@ -251,12 +251,33 @@ mod tests {
         }
     }
 
+    /// JSON merge patch (RFC 7396), as `cargo tauri build --config` applies
+    /// an overlay to `tauri.conf.json`.
+    fn merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+        match (base, overlay) {
+            (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+                for (key, value) in overlay {
+                    if value.is_null() {
+                        base.remove(key);
+                    } else {
+                        merge(base.entry(key).or_insert(serde_json::Value::Null), value);
+                    }
+                }
+            }
+            (base, overlay) => *base = overlay.clone(),
+        }
+    }
+
     #[test]
     fn compatpaste_bundle_identity_is_distinct() {
         let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
         let release = read(include_str!("../tauri.conf.json"));
         let test = read(include_str!("../tauri.test.conf.json"));
-        let compat = read(include_str!("../tauri.compatpaste.conf.json"));
+        let mut compat = release.clone();
+        merge(
+            &mut compat,
+            &read(include_str!("../tauri.compatpaste.conf.json")),
+        );
         assert_eq!(
             compat["identifier"],
             "com.matthewkope.gretchenflow.compatpaste"
@@ -267,8 +288,16 @@ mod tests {
             assert_ne!(compat["productName"], other["productName"]);
         }
         assert_eq!(compat["bundle"]["targets"], serde_json::json!(["app"]));
-        assert_eq!(compat["bundle"]["macOS"]["signingIdentity"], "-");
-        assert_eq!(compat["bundle"]["resources"], test["bundle"]["resources"]);
+        // Inherited, not redefined: the Parakeet helper mapping and the
+        // minimum macOS version the app ships with.
+        assert_eq!(
+            compat["bundle"]["resources"],
+            serde_json::json!({"../parakeet/staging/": "parakeet/"})
+        );
+        let mac = &compat["bundle"]["macOS"];
+        assert_eq!(mac["minimumSystemVersion"], "14.0");
+        assert_eq!(mac["signingIdentity"], "-");
+        assert_eq!(mac["entitlements"], "entitlements.plist");
     }
 
     #[test]
