@@ -16,24 +16,35 @@ CERT="Gretchen Flow Signing"
 APP_NAME="Greta Flow Compatibility Test.app"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # desktop/
 TAURI_DIR="$HERE/src-tauri"
-BUNDLE="$TAURI_DIR/target/release/bundle/macos/$APP_NAME"
+# Pin the build output to the directory this script signs and hashes, so an
+# inherited CARGO_TARGET_DIR cannot leave an older bundle in its place.
+export CARGO_TARGET_DIR="$TAURI_DIR/target"
+BUNDLE="$CARGO_TARGET_DIR/release/bundle/macos/$APP_NAME"
 ENTITLEMENTS="$TAURI_DIR/entitlements.plist"
 
-# NOTE: no -v; the self-signed certificate is not "trusted" but signs fine.
-if ! security find-identity -p codesigning | grep -q "$CERT"; then
-  echo "error: code-signing certificate \"$CERT\" not found in the keychain." >&2
+# Exactly one identity whose full common name is "$CERT"; sign by its hash so
+# codesign cannot pick a partial-name match. No -v: the self-signed
+# certificate is not "trusted" but signs fine. The listing repeats identities,
+# so hashes are de-duplicated.
+IDENTITIES="$(security find-identity -p codesigning \
+  | awk -v name="\"$CERT\"" '$1 ~ /^[0-9]+\)$/ && substr($0, index($0, "\"")) == name { print $2 }' \
+  | sort -u)"
+COUNT="$(printf '%s' "$IDENTITIES" | grep -c . || true)"
+if [[ "$COUNT" != 1 ]]; then
+  echo "error: expected exactly one code-signing identity named \"$CERT\", found $COUNT." >&2
   echo "Restore access to the existing signing identity; do not create a replacement." >&2
   exit 1
 fi
+IDENTITY_HASH="$IDENTITIES"
 
 echo "==> building (compatpaste-build)"
 ( cd "$TAURI_DIR" && cargo tauri build --features compatpaste-build \
     --config tauri.compatpaste.conf.json --bundles app )
 
-echo "==> signing $APP_NAME with \"$CERT\""
+echo "==> signing $APP_NAME with \"$CERT\" ($IDENTITY_HASH)"
 codesign --force --deep --options runtime \
   --entitlements "$ENTITLEMENTS" \
-  --sign "$CERT" "$BUNDLE"
+  --sign "$IDENTITY_HASH" "$BUNDLE"
 
 echo "==> designated requirement:"
 codesign -d -r- "$BUNDLE" 2>&1 | sed -n 's/^designated => /    /p'
