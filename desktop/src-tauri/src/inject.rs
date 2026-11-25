@@ -803,7 +803,7 @@ pub fn type_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::{Offer, REQUEST_DEADLINE_SECONDS, RESTORE_GRACE_SECONDS};
+    use crate::clipboard::{cleanup_delay, Offer, REQUEST_DEADLINE_SECONDS};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
@@ -927,9 +927,8 @@ mod tests {
         fn now(&self) -> Instant {
             self.start + self.elapsed.get()
         }
-        fn advance(&self, seconds: f64) {
-            self.elapsed
-                .set(self.elapsed.get() + Duration::from_secs_f64(seconds));
+        fn advance(&self, by: Duration) {
+            self.elapsed.set(self.elapsed.get() + by);
         }
         /// Any reader (the destination or a clipboard utility) reads plain
         /// text now. Greta's item asks the provider only on the first read;
@@ -948,11 +947,7 @@ mod tests {
         /// `Some(None)`: the step scheduled the grace step.
         fn run_cleanup(&self) -> Option<Option<Restore>> {
             let (lease, saved, stage) = self.take_cleanup()?;
-            // The request step fires at the offer's write-relative deadline.
-            self.advance(match stage {
-                Stage::Offered => lease.1.remaining(self.now()).as_secs_f64(),
-                Stage::Requested => RESTORE_GRACE_SECONDS,
-            });
+            self.advance(cleanup_delay(stage, &lease.1, self.now()));
             Some(cleanup(self, lease, saved, stage))
         }
     }
@@ -1412,7 +1407,7 @@ mod tests {
         let target = paste_target(&backend);
         backend
             .after_write
-            .set(Some(|b| b.advance(REQUEST_DEADLINE_SECONDS + 0.1)));
+            .set(Some(|b| b.advance(Duration::from_millis(1600))));
         assert!(target.insert(&backend, "text").is_err());
         assert!(backend.posted.borrow().is_empty());
         assert!(backend.pending.borrow().is_none());
@@ -1472,7 +1467,7 @@ mod tests {
         paste_target(&backend).insert(&backend, "text").unwrap();
         // The main run loop is busy: the read arrives after the deadline but
         // before the cleanup timer runs.
-        backend.advance(REQUEST_DEADLINE_SECONDS + 0.1);
+        backend.advance(Duration::from_millis(1600));
         assert_eq!(backend.read(), None);
         let (lease, saved, stage) = backend.take_cleanup().unwrap();
         assert_eq!(
@@ -1487,19 +1482,16 @@ mod tests {
         let backend = Fake::paste_ready();
         let target = paste_target(&backend);
         // Slow checks between the write and the chord.
-        backend.after_write.set(Some(|b| b.advance(0.8)));
+        backend
+            .after_write
+            .set(Some(|b| b.advance(Duration::from_millis(800))));
         target.insert(&backend, "text").unwrap();
         assert_eq!(backend.read().as_deref(), Some("text"));
         assert_eq!(backend.run_cleanup(), Some(None));
-        assert_eq!(
-            backend.elapsed.get(),
-            Duration::from_secs_f64(REQUEST_DEADLINE_SECONDS)
-        );
+        // Documented times: deadline 1.5 s after the write, then 0.5 s grace.
+        assert_eq!(backend.elapsed.get(), Duration::from_millis(1500));
         assert_eq!(backend.run_cleanup(), Some(Some(Restore::Restored)));
-        assert_eq!(
-            backend.elapsed.get(),
-            Duration::from_secs_f64(REQUEST_DEADLINE_SECONDS + RESTORE_GRACE_SECONDS)
-        );
+        assert_eq!(backend.elapsed.get(), Duration::from_millis(2000));
     }
 
     #[test]

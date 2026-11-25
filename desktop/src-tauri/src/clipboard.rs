@@ -244,11 +244,6 @@ impl Offer {
         now > self.deadline
     }
 
-    /// Time left until the request deadline, measured from the write.
-    pub(crate) fn remaining(&self, now: Instant) -> Duration {
-        self.deadline.saturating_duration_since(now)
-    }
-
     pub(crate) fn requested(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
     }
@@ -417,14 +412,7 @@ thread_local! {
 /// Callers schedule only into an empty slot: a new paste refuses while one is
 /// pending, and the timer takes its slot before scheduling the grace step.
 pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
-    let delay = match stage {
-        Stage::Offered => lease
-            .provider
-            .ivars()
-            .remaining(Instant::now())
-            .as_secs_f64(),
-        Stage::Requested => RESTORE_GRACE_SECONDS,
-    };
+    let delay = cleanup_delay(stage, lease.provider.ivars(), Instant::now()).as_secs_f64();
     PENDING.with(|p| {
         let mut p = p.borrow_mut();
         debug_assert!(
@@ -457,6 +445,16 @@ pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
     CFRunLoop::get_main().add_timer(&timer, unsafe { kCFRunLoopCommonModes });
 }
 
+/// When the next cleanup step fires, from `now`: the request step at the
+/// offer's write-relative deadline (never a fresh full delay), the grace step a
+/// fixed grace later.
+pub(crate) fn cleanup_delay(stage: Stage, offer: &Offer, now: Instant) -> Duration {
+    match stage {
+        Stage::Offered => offer.deadline.saturating_duration_since(now),
+        Stage::Requested => Duration::from_secs_f64(RESTORE_GRACE_SECONDS),
+    }
+}
+
 pub(crate) fn take_deferred() -> Option<(Lease, Saved, Stage)> {
     PENDING.with(|p| {
         p.borrow_mut()
@@ -472,6 +470,28 @@ pub(crate) fn has_deferred() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_steps_fire_at_the_documented_times() {
+        // docs/COMPATIBILITY_PASTE.md: the request deadline is 1.5 s after the
+        // write and the grace is 0.5 s. 800 ms of checks before the chord
+        // leave 700 ms, not a fresh 1.5 s.
+        let write = Instant::now();
+        let offer = Offer::new("text", write + Duration::from_millis(1500));
+        let scheduled = write + Duration::from_millis(800);
+        assert_eq!(
+            cleanup_delay(Stage::Offered, &offer, scheduled),
+            Duration::from_millis(700)
+        );
+        assert_eq!(
+            cleanup_delay(Stage::Offered, &offer, write + Duration::from_millis(1600)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            cleanup_delay(Stage::Requested, &offer, scheduled),
+            Duration::from_millis(500)
+        );
+    }
 
     #[test]
     fn offer_supplies_once_and_only_before_its_deadline() {

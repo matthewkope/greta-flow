@@ -46,12 +46,20 @@ compiler rejects it. Release and test-build paths are unchanged.
 Because the bundle ID differs, macOS keeps separate permission grants for this
 app. The experiment build is accelerator-only: it never starts the global
 Fn/flagsChanged event tap that release and test builds use for bare-modifier
-hotkeys, so it never asks for Input Monitoring, and an Fn/Globe or
-bare-modifier hotkey does nothing in it. With an ordinary accelerator it needs
-only Accessibility and Microphone. Grant them by hand when a live
-run is approved. The model cache starts empty, so the first launch does not
-download anything by itself: it opens the setup window, and the tester starts
-the experiment build's own model download there.
+hotkeys, so the app itself never triggers an Input Monitoring request, and an
+Fn/Globe or bare-modifier hotkey does nothing in it. With an ordinary
+accelerator it needs only Accessibility and Microphone. Grant them by hand
+when a live run is approved. Reading the clipboard snapshot may additionally
+cause macOS (15.4 and later) to show a paste-access prompt for this new app
+identity; that prompt is not approved (see the live procedure).
+
+The model cache starts empty, so the first launch does not download anything
+by itself: it opens the setup window, and the tester starts the experiment
+build's own download of the existing default model there. The setup window
+is shared with the release app and still shows an "Allow Input Monitoring"
+step and a practice dictation. Close setup as soon as the model is ready:
+**skip the Input Monitoring step** (do not enable it in System Settings) and
+**skip the practice dictation**. Neither is part of the authorized trial.
 
 ## Turning it on and off
 
@@ -335,7 +343,12 @@ The authorized attempt, and nothing more:
    (`com.microsoft.teams2`) in a disposable chat. Do not press Return.
 5. Do not copy anything, in any app, during the attempt.
 6. Dictate once. There is no retry, automatic or manual, within this
-   authorization.
+   authorization. No practice dictation, in setup or elsewhere, and no other
+   target.
+   If macOS shows any paste-access or pasteboard privacy prompt for Greta,
+   **stop**: choose neither a persistent nor a one-time grant (no "Allow",
+   "Always Allow" or "Allow Paste"), do not retry, and report the exact
+   prompt text to MAIN for a user decision. No such grant is authorized.
 7. Record the outcome line, the cleanup log line, what the compose field
    contains and what the clipboard contains. Leave the message unsent.
 
