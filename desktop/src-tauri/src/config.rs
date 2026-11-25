@@ -68,7 +68,7 @@ pub struct Config {
     pub summary_model: Option<String>,
     /// Opt-in notification when an allowlisted meeting app uses the mic.
     #[serde(default)]
-    pub meeting_prompt: crate::meeting_detect::PromptConfig,
+    pub meeting_prompt: PromptConfig,
     /// Keep unknown keys (e.g. the Python app's settings) intact on save.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -235,4 +235,17 @@ mod tests {
         assert_eq!(copy.vocabulary, snapshot.vocabulary);
         assert!(!copy.streaming);
     }
+}
+
+/// Opt-in meeting-app prompt settings (used by `meeting_detect`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptConfig {
+    /// "Ask to take notes when a meeting app uses the microphone".
+    pub enabled: bool,
+    /// Show the confirm panel in Greta's window instead of relying only on
+    /// a system notification.
+    pub in_app_prompt: bool,
+    /// Allowlisted bundle ids the user never wants to be asked about.
+    pub never_ask: Vec<String>,
 }

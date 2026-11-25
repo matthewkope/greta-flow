@@ -14,7 +14,7 @@
 //! existing `meeting_start`). "Not now" snoozes until the app stops
 //! capturing input.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -38,17 +38,7 @@ pub(crate) const APPS: &[(&str, &str)] = &[
 const POLL: Duration = Duration::from_secs(2);
 const DEBOUNCE_MS: u64 = 5_000;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PromptConfig {
-    /// "Ask to take notes when a meeting app uses the microphone".
-    pub enabled: bool,
-    /// Show the confirm panel in Greta's window instead of relying only on
-    /// a system notification.
-    pub in_app_prompt: bool,
-    /// Allowlisted bundle ids the user never wants to be asked about.
-    pub never_ask: Vec<String>,
-}
+pub use crate::config::PromptConfig;
 
 /// Map a bundle id onto its allowlist entry (helpers such as
 /// `<allowed>.helper` count as the parent app). Anything else is `None`.
