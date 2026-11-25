@@ -290,8 +290,10 @@ pub(crate) struct MainWindowSpec {
 }
 
 pub(crate) const MAIN_WINDOW_SPEC: MainWindowSpec = MainWindowSpec {
-    width: 650.0,
-    height: 650.0,
+    // The captain's chosen starting size for every build: the logical size of
+    // the window they were using, measured 2026-11-25 (631 x 520 points).
+    width: 631.0,
+    height: 520.0,
     min_width: 420.0,
     min_height: 520.0,
     resizable: true,
@@ -797,11 +799,11 @@ mod main_window_spec_tests {
     use super::{main_window_plan, MainWindowPlan, MAIN_WINDOW_SPEC};
 
     #[test]
-    fn new_window_is_created_at_650_square_floating_and_resizable() {
-        // Oracle: the captain's stated default (650 x 650, floating, resizable, min 420 x 520).
+    fn new_window_is_created_at_the_measured_default_floating_and_resizable() {
+        // Oracle: the captain's measured default (631 x 520, floating, resizable, min 420 x 520).
         match main_window_plan(false, None, None) {
             MainWindowPlan::Create { spec, url } => {
-                assert_eq!((spec.width, spec.height), (650.0, 650.0));
+                assert_eq!((spec.width, spec.height), (631.0, 520.0));
                 assert_eq!((spec.min_width, spec.min_height), (420.0, 520.0));
                 assert!(spec.always_on_top && spec.resizable);
                 assert_eq!(url, "menu.html");
@@ -836,15 +838,39 @@ mod main_window_spec_tests {
     }
 
     #[test]
+    fn no_build_config_declares_its_own_window_size() {
+        // Release, test and compatibility builds all get the main window from
+        // MAIN_WINDOW_SPEC; none of their Tauri configs predeclares windows.
+        for (name, conf) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.test.conf.json",
+                include_str!("../tauri.test.conf.json"),
+            ),
+            (
+                "tauri.compatpaste.conf.json",
+                include_str!("../tauri.compatpaste.conf.json"),
+            ),
+        ] {
+            let conf: serde_json::Value = serde_json::from_str(conf).unwrap();
+            let windows = &conf["app"]["windows"];
+            assert!(
+                windows.is_null() || windows.as_array().is_some_and(|w| w.is_empty()),
+                "{name} declares windows"
+            );
+        }
+    }
+
+    #[test]
     fn main_window_defaults_match_measured_floating_size() {
-        // Oracle: the captain's stated size (650 x 650 logical points), floating.
+        // Oracle: the captain's measured size (631 x 520 logical points), floating.
         // Checked through the plan a new window is created from.
         let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None, None) else {
             panic!("a new main window is created when none exists");
         };
         assert_eq!(spec, MAIN_WINDOW_SPEC);
-        assert_eq!(spec.width, 650.0);
-        assert_eq!(spec.height, 650.0);
+        assert_eq!(spec.width, 631.0);
+        assert_eq!(spec.height, 520.0);
         assert!(spec.always_on_top);
         assert!(spec.resizable);
     }
