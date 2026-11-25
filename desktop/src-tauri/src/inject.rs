@@ -90,7 +90,43 @@ trait Backend {
 struct Focus<N> {
     pid: i32,
     secure: bool,
+    role: AxRole,
     native: Option<N>,
+}
+
+/// Coarse role class of the focused element, from the role already read at capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub enum AxRole {
+    #[serde(rename = "AXTextField")]
+    TextField,
+    #[serde(rename = "AXTextArea")]
+    TextArea,
+    #[serde(rename = "AXWebArea")]
+    WebArea,
+    #[serde(rename = "AXSecureTextField")]
+    SecureTextField,
+    #[default]
+    #[serde(rename = "other")]
+    Other,
+}
+
+/// Content-free description of how a delivery was routed. Built only from
+/// metadata captured before the write; never holds transcript or field text.
+/// A successful insert means the delivery API call was accepted by the app,
+/// not that the text was verified as received or visible.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RouteDiagnostics {
+    /// "accessibility", "guarded_keystrokes" or "process_keystrokes"; None when refused.
+    pub route: Option<&'static str>,
+    pub ax_role: Option<AxRole>,
+    pub native_target: bool,
+    /// "true"/"false" from the AXSelectedText settable query, "error" if the
+    /// query failed, "not_queried" when there was no native selection target.
+    pub writable: &'static str,
+    pub secure: bool,
+    /// Existing refusal/failure message (never contains transcript text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,9 +139,41 @@ enum Destination<N> {
 }
 
 impl<N: Clone + std::fmt::Debug> Destination<N> {
+    #[cfg(test)]
     fn capture(backend: &impl Backend<Native = N>) -> Result<(Self, i32), String> {
+        Self::capture_with(backend, &mut RouteDiagnostics::default())
+    }
+
+    fn capture_with(
+        backend: &impl Backend<Native = N>,
+        diag: &mut RouteDiagnostics,
+    ) -> Result<(Self, i32), String> {
+        diag.writable = "not_queried";
+        let result = Self::capture_inner(backend, diag);
+        match &result {
+            Ok((destination, _)) => diag.route = Some(destination.route()),
+            Err(e) => diag.error = Some(e.clone()),
+        }
+        result
+    }
+
+    fn route(&self) -> &'static str {
+        match self {
+            Self::Accessibility(_) => "accessibility",
+            Self::GuardedKeystrokes(..) => "guarded_keystrokes",
+            Self::Keystrokes(_) => "process_keystrokes",
+        }
+    }
+
+    fn capture_inner(
+        backend: &impl Backend<Native = N>,
+        diag: &mut RouteDiagnostics,
+    ) -> Result<(Self, i32), String> {
         let frontmost = backend.frontmost_pid();
         let focus = backend.focus()?;
+        diag.ax_role = Some(focus.role);
+        diag.secure = focus.secure;
+        diag.native_target = focus.native.is_some();
         let pid = focus.pid;
         if pid <= 0 || pid == backend.own_pid() {
             return Err("No external destination; use recovery text".into());
@@ -117,8 +185,12 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         let writable = native
             .as_ref()
             .map(|native| backend.native_writable(native))
-            .transpose()?
-            .unwrap_or(false);
+            .transpose()
+            .inspect_err(|_| diag.writable = "error")?;
+        if let Some(w) = writable {
+            diag.writable = if w { "true" } else { "false" };
+        }
+        let writable = writable.unwrap_or(false);
         let destination = match native {
             Some(native) if writable => Self::Accessibility(native),
             native => {
@@ -126,6 +198,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
                     return Err("Destination changed during capture".into());
                 }
                 if backend.secure_input() {
+                    diag.secure = true;
                     return Err("Secure input is active; transcript retained for recovery".into());
                 }
                 match native {
@@ -159,6 +232,12 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
                 backend.type_text(*pid, &flatten_newlines(text))
             }
         }
+    }
+}
+
+impl RouteDiagnostics {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
     }
 }
 
@@ -230,12 +309,27 @@ fn unicode_chunks(mut text: &str) -> impl Iterator<Item = &str> {
 pub struct Target {
     destination: Destination<NativeTarget>,
     pub pid: i32,
+    diagnostics: RouteDiagnostics,
 }
 impl Target {
     pub fn capture() -> Result<Self, String> {
         require_main_thread()?;
-        let (destination, pid) = Destination::capture(&Mac)?;
-        Ok(Self { destination, pid })
+        let mut diagnostics = RouteDiagnostics::default();
+        match Destination::capture_with(&Mac, &mut diagnostics) {
+            Ok((destination, pid)) => Ok(Self {
+                destination,
+                pid,
+                diagnostics,
+            }),
+            Err(e) => {
+                log::info!("insertion_route {}", diagnostics.to_json());
+                Err(e)
+            }
+        }
+    }
+    /// Route metadata recorded at capture; content-free.
+    pub fn diagnostics(&self) -> RouteDiagnostics {
+        self.diagnostics.clone()
     }
     pub fn validate(&self) -> Result<(), String> {
         require_main_thread()?;
@@ -362,9 +456,19 @@ impl Backend for Mac {
         } else {
             None
         };
+        let role = [
+            ("AXTextField", AxRole::TextField),
+            ("AXTextArea", AxRole::TextArea),
+            ("AXWebArea", AxRole::WebArea),
+            ("AXSecureTextField", AxRole::SecureTextField),
+        ]
+        .into_iter()
+        .find(|(name, _)| equals(&role, name))
+        .map_or(AxRole::Other, |(_, r)| r);
         Ok(Focus {
             pid,
             secure,
+            role,
             native,
         })
     }
@@ -503,6 +607,7 @@ mod tests {
         write_error: Cell<bool>,
         writable: Cell<bool>,
         capability_error: Cell<bool>,
+        role: Cell<AxRole>,
         writes: RefCell<Vec<String>>,
         typed: RefCell<Vec<String>>,
     }
@@ -519,6 +624,7 @@ mod tests {
                 write_error: Cell::new(false),
                 writable: Cell::new(true),
                 capability_error: Cell::new(false),
+                role: Cell::new(AxRole::Other),
                 writes: RefCell::default(),
                 typed: RefCell::default(),
             }
@@ -542,6 +648,7 @@ mod tests {
             Ok(Focus {
                 pid: self.focus_pid.get(),
                 secure: self.secure.get(),
+                role: self.role.get(),
                 native: self.native.get(),
             })
         }
@@ -871,5 +978,91 @@ mod tests {
                 .insert(&backend, text))
             .unwrap());
         assert!(backend.typed.borrow().is_empty());
+    }
+
+    fn diagnose(backend: &Fake) -> (Result<Destination<u8>, String>, RouteDiagnostics) {
+        let mut diag = RouteDiagnostics::default();
+        let result = Destination::capture_with(backend, &mut diag).map(|(d, _)| d);
+        (result, diag)
+    }
+
+    #[test]
+    fn diagnostics_report_the_route_chosen_for_each_capture_case() {
+        // Writable native text field -> AX write to the captured element.
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.role.set(AxRole::TextArea);
+        let (target, diag) = diagnose(&backend);
+        assert!(matches!(target, Ok(Destination::Accessibility(_))));
+        assert_eq!(diag.route, Some("accessibility"));
+        assert_eq!(diag.ax_role, Some(AxRole::TextArea));
+        assert!(diag.native_target);
+        assert_eq!(diag.writable, "true");
+        assert!(!diag.secure && diag.error.is_none());
+
+        // Readable selection without a setter -> guarded keystrokes.
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.writable.set(false);
+        backend.role.set(AxRole::TextField);
+        let (target, diag) = diagnose(&backend);
+        assert!(matches!(target, Ok(Destination::GuardedKeystrokes(..))));
+        assert_eq!(diag.route, Some("guarded_keystrokes"));
+        assert_eq!(diag.writable, "false");
+        assert!(diag.native_target);
+
+        // No text-role element (e.g. a browser web area) -> process-only fallback.
+        let backend = Fake::default();
+        backend.role.set(AxRole::WebArea);
+        let (target, diag) = diagnose(&backend);
+        assert!(matches!(target, Ok(Destination::Keystrokes(42))));
+        assert_eq!(diag.route, Some("process_keystrokes"));
+        assert_eq!(diag.ax_role, Some(AxRole::WebArea));
+        assert!(!diag.native_target);
+        assert_eq!(diag.writable, "not_queried");
+        let json = diag.to_json();
+        assert_eq!(json["route"], "process_keystrokes");
+        assert_eq!(json["ax_role"], "AXWebArea");
+    }
+
+    #[test]
+    fn diagnostics_report_refusals_without_a_route() {
+        let backend = Fake::default();
+        backend.secure.set(true);
+        backend.role.set(AxRole::SecureTextField);
+        let (target, diag) = diagnose(&backend);
+        assert!(target.is_err());
+        assert_eq!(diag.route, None);
+        assert!(diag.secure);
+        assert_eq!(diag.error.as_deref(), Some("Focus an editable, non-password text field"));
+
+        let backend = Fake::default();
+        backend.secure_input.set(true);
+        let (target, diag) = diagnose(&backend);
+        assert!(target.is_err());
+        assert_eq!(diag.route, None);
+        assert!(diag.secure);
+
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.capability_error.set(true);
+        let (target, diag) = diagnose(&backend);
+        assert!(target.is_err());
+        assert_eq!(diag.route, None);
+        assert_eq!(diag.writable, "error");
+        assert!(diag.error.is_some());
+    }
+
+    #[test]
+    fn diagnostics_never_contain_the_transcript() {
+        let transcript = "secret transcript phrase 4711";
+        for native in [None, Some(1)] {
+            let backend = Fake::default();
+            backend.native.set(native);
+            let (target, diag) = diagnose(&backend);
+            target.unwrap().insert(&backend, transcript).unwrap();
+            let formatted = diag.to_json().to_string();
+            assert!(!formatted.contains("4711") && !formatted.contains("secret"));
+        }
     }
 }

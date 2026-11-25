@@ -227,20 +227,29 @@ pub(crate) fn deliver_result(
     let delivery = inject::on_main_thread(app, move || {
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
+        let mut route = None;
         let result = sessions.deliver(id, text, |target, text| {
-            target
-                .ok_or("No safe destination captured; use recovery text")?
-                .insert(text)
+            let target = target.ok_or("No safe destination captured; use recovery text")?;
+            let mut diag = target.diagnostics();
+            let inserted = target.insert(text);
+            if let Err(e) = &inserted {
+                diag.error = Some(e.clone());
+            }
+            route = Some(diag.to_json());
+            inserted
         });
         let retained = if matches!(result, Ok(false)) {
             None
         } else {
             sessions.take_history(id)
         };
-        Ok((result, retained))
+        Ok((result, retained, route))
     });
     let (result, retained) = match delivery {
-        Ok(delivery) => delivery,
+        Ok((result, retained, route)) => {
+            timing.insertion = route;
+            (result, retained)
+        }
         Err(e) => {
             // Scheduling failed before delivery. Preserve the result through
             // the same session/history rules without attempting an off-thread write.
