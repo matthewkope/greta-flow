@@ -185,6 +185,7 @@ fn main() {
         tauri::RunEvent::Reopen { .. } => setup::open_main_window(app),
         tauri::RunEvent::Exit => {
             meeting_cmds::finish_on_exit(app);
+            inject::finish_pending_paste();
             log::info!("exiting");
         }
         _ => {}

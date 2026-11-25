@@ -456,9 +456,7 @@ pub fn runtime_status(cfg: &crate::config::Config) -> SummaryRuntimeStatus {
 // ---------------------------------------------------------------- download
 
 pub fn models_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cache/gretchen-flow/models")
+    crate::config::models_dir()
 }
 
 pub fn default_model_dir() -> PathBuf {

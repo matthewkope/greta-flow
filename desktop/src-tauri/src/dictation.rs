@@ -22,6 +22,15 @@ pub(crate) fn start_recording(app: &AppHandle) {
         return;
     }
     let snapshot = state.cfg.lock_recover().clone();
+    // Bind the opt-in paste route to the app instance in front at key-down.
+    // Process state only: no Accessibility or keyboard-layout calls here.
+    let compatibility = inject::Compatibility {
+        clipboard_paste: snapshot.compatibility_paste,
+        key_down: snapshot
+            .compatibility_paste
+            .then(inject::foreground)
+            .flatten(),
+    };
     let (context_tx, context_rx) = std::sync::mpsc::channel();
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     {
@@ -54,9 +63,6 @@ pub(crate) fn start_recording(app: &AppHandle) {
         }
     }
     let capture_app = app.clone();
-    let compatibility = inject::Compatibility {
-        clipboard_paste: snapshot.compatibility_paste,
-    };
     std::thread::spawn(move || {
         let target =
             inject::on_main_thread(&capture_app, move || inject::Target::capture(compatibility))
@@ -213,10 +219,10 @@ pub(crate) fn deliver_result(
     let delivery = inject::on_main_thread(app, move || {
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
-        let route = sessions
+        let pasted = sessions
             .get(id)
             .and_then(|job| job.target.as_ref())
-            .map(inject::Target::route);
+            .is_some_and(inject::Target::sends_unconfirmed);
         let result = sessions.deliver(id, text, |target, text| {
             target
                 .ok_or("No safe destination captured; use recovery text")?
@@ -227,9 +233,9 @@ pub(crate) fn deliver_result(
         } else {
             sessions.take_history(id)
         };
-        Ok((result, retained, route))
+        Ok((result, retained, pasted))
     });
-    let (result, retained, route) = match delivery {
+    let (result, retained, pasted) = match delivery {
         Ok(delivery) => delivery,
         Err(e) => {
             // Scheduling failed before delivery. Preserve the result through
@@ -242,11 +248,10 @@ pub(crate) fn deliver_result(
             } else {
                 sessions.take_history(id)
             };
-            (result, retained, None)
+            (result, retained, false)
         }
     };
     // A compatibility paste has no insertion receipt: report it as sent only.
-    let pasted = route == Some(inject::Route::CompatibilityPaste);
     timing.stage("insertion", insertion);
     if matches!(result, Ok(true)) && !pasted {
         timing.mark("release_to_inserted");

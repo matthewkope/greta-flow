@@ -8,12 +8,32 @@ use std::path::PathBuf;
 
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2";
 
+#[cfg(all(feature = "test-build", feature = "compatpaste-build"))]
+compile_error!("`test-build` and `compatpaste-build` are separate identities; enable at most one");
+
 pub fn storage_name() -> &'static str {
     if cfg!(feature = "test-build") {
         "gretchen-flow-test"
+    } else if cfg!(feature = "compatpaste-build") {
+        "gretchen-flow-compatpaste"
     } else {
         "gretchen-flow"
     }
+}
+
+/// Model cache root, `~/.cache/<name>/models`. The release and test builds
+/// share `gretchen-flow`; only the compatibility paste experiment is separate.
+pub fn models_dir() -> PathBuf {
+    let cache = if cfg!(feature = "compatpaste-build") {
+        "gretchen-flow-compatpaste"
+    } else {
+        "gretchen-flow"
+    };
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache")
+        .join(cache)
+        .join("models")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +223,51 @@ mod tests {
         assert_eq!(copy.vocabulary, snapshot.vocabulary);
         assert!(!copy.streaming);
     }
+    #[test]
+    fn build_storage_and_model_cache_follow_the_build_identity() {
+        // Names approved for each build identity (release, shared test build,
+        // compatibility paste experiment).
+        let (storage, cache) = if cfg!(feature = "test-build") {
+            ("gretchen-flow-test", "gretchen-flow")
+        } else if cfg!(feature = "compatpaste-build") {
+            ("gretchen-flow-compatpaste", "gretchen-flow-compatpaste")
+        } else {
+            ("gretchen-flow", "gretchen-flow")
+        };
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(
+            config_path(),
+            home.join(".config").join(storage).join("config.json")
+        );
+        assert_eq!(models_dir(), home.join(".cache").join(cache).join("models"));
+        if cfg!(feature = "compatpaste-build") {
+            for shared in ["gretchen-flow", "gretchen-flow-test"] {
+                assert!(!config_path().starts_with(home.join(".config").join(shared)));
+                assert!(!models_dir().starts_with(home.join(".cache").join(shared)));
+            }
+        }
+    }
+
+    #[test]
+    fn compatpaste_bundle_identity_is_distinct() {
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let release = read(include_str!("../tauri.conf.json"));
+        let test = read(include_str!("../tauri.test.conf.json"));
+        let compat = read(include_str!("../tauri.compatpaste.conf.json"));
+        assert_eq!(
+            compat["identifier"],
+            "com.matthewkope.gretchenflow.compatpaste"
+        );
+        assert_eq!(compat["productName"], "Greta Flow Compatibility Test");
+        for other in [&release, &test] {
+            assert_ne!(compat["identifier"], other["identifier"]);
+            assert_ne!(compat["productName"], other["productName"]);
+        }
+        assert_eq!(compat["bundle"]["targets"], serde_json::json!(["app"]));
+        assert_eq!(compat["bundle"]["macOS"]["signingIdentity"], "-");
+        assert_eq!(compat["bundle"]["resources"], test["bundle"]["resources"]);
+    }
+
     #[test]
     fn compatibility_paste_is_opt_in_and_round_trips() {
         assert!(!Config::default().compatibility_paste);

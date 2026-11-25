@@ -4,9 +4,12 @@
 //!
 //! The transcript is offered lazily through a Greta-owned data provider, kept
 //! local to this Mac, and tagged with the nspasteboard.org transient/concealed
-//! markers. The previous clipboard is restored only from a bounded snapshot of
-//! supported text formats, and only while Greta's write still owns the
-//! pasteboard. Nothing here logs or persists clipboard or transcript contents.
+//! markers. The snapshot and the transcript lease are each bound to the
+//! pasteboard change count of their generation; every destructive clear or
+//! restore first checks that generation. AppKit has no conditional replace, so
+//! a copy landing between that check and the clear is a residual race. Nothing
+//! here logs or persists clipboard or transcript contents.
+use crate::inject::{Restore, Stage};
 use core_foundation::base::TCFType;
 use core_foundation::data::{CFData, CFDataRef};
 use core_foundation::date::CFAbsoluteTimeGetCurrent;
@@ -46,19 +49,25 @@ const RESTORABLE: &[&str] = &[
 /// nspasteboard.org conventions read by clipboard managers.
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
-/// Identifies Greta's own write if it is ever seen in a snapshot.
-const MARKER: &str = "com.matthewkope.gretchenflow.compat-paste";
 const MAX_ITEMS: usize = 4;
 const MAX_BYTES: usize = 1 << 20;
-/// How long the transcript may remain offered before the clipboard is
-/// restored. A paste read after this point receives the restored clipboard.
-pub(crate) const RESTORE_DELAY_SECONDS: f64 = 1.5;
+/// How long the transcript stays offered waiting for a request. With no
+/// request by then it is withdrawn and the previous clipboard is not restored.
+pub(crate) const REQUEST_DEADLINE_SECONDS: f64 = 1.5;
+/// After a request, how long before the previous clipboard is restored.
+pub(crate) const RESTORE_GRACE_SECONDS: f64 = 0.5;
 
-/// Previous clipboard contents, held in memory only until restoration.
-pub(crate) struct Saved(Vec<Vec<(String, Vec<u8>)>>);
+/// Previous clipboard contents and the change count they were read at, held
+/// in memory only until restoration or expiry.
+pub(crate) struct Saved {
+    generation: isize,
+    items: Vec<Vec<(String, Vec<u8>)>>,
+}
 
+/// Greta's transcript write: the change count returned when Greta took
+/// ownership, and the provider that supplies the transcript.
 pub(crate) struct Lease {
-    change_count: isize,
+    generation: isize,
     provider: Retained<Provider>,
 }
 
@@ -66,39 +75,60 @@ pub(crate) fn snapshot() -> Result<Saved, String> {
     let refuse =
         || "Clipboard holds content that cannot be restored; use recovery text".to_string();
     let pasteboard = NSPasteboard::generalPasteboard();
-    let items = pasteboard.pasteboardItems().unwrap_or_default();
+    let generation = pasteboard.changeCount();
+    // nil is a read error, not an empty clipboard.
+    let items = pasteboard
+        .pasteboardItems()
+        .ok_or("Cannot read the clipboard; use recovery text")?;
     if items.len() > MAX_ITEMS {
         return Err(refuse());
     }
+    // Check every item's types before requesting any payload, so a refused
+    // (for example concealed) clipboard is never materialized into Greta.
+    let kinds: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| item.types().iter().map(|kind| kind.to_string()).collect())
+        .collect();
+    if kinds
+        .iter()
+        .flatten()
+        .any(|kind| !RESTORABLE.contains(&kind.as_str()))
+    {
+        return Err(refuse());
+    }
     let mut saved = Vec::with_capacity(items.len());
-    let mut bytes = 0;
-    for item in items.iter() {
-        let mut formats = Vec::new();
-        for kind in item.types().iter() {
-            let kind = kind.to_string();
-            // Concealed/transient content (for example a copied password) is
-            // refused: restoring it would reset its owner's expiry tracking.
-            if !RESTORABLE.contains(&kind.as_str()) {
-                return Err(refuse());
-            }
+    let mut bytes = 0usize;
+    for (item, kinds) in items.iter().zip(kinds) {
+        let mut formats = Vec::with_capacity(kinds.len());
+        for kind in kinds {
             let data = item
                 .dataForType(&NSString::from_str(&kind))
-                .ok_or_else(refuse)?
-                .to_vec();
-            bytes += data.len();
-            if bytes > MAX_BYTES {
+                .ok_or_else(refuse)?;
+            // Bound Greta's copy before copying; AppKit may already have
+            // materialized the native representation.
+            let length = data.length();
+            if length > MAX_BYTES - bytes {
                 return Err(refuse());
             }
-            formats.push((kind, data));
+            bytes += length;
+            formats.push((kind, data.to_vec()));
         }
         saved.push(formats);
     }
-    Ok(Saved(saved))
+    if pasteboard.changeCount() != generation {
+        return Err("Clipboard changed while reading; use recovery text".into());
+    }
+    Ok(Saved {
+        generation,
+        items: saved,
+    })
 }
 
-/// Offer `text` lazily as plain text. `Err` still returns a lease when the
-/// pasteboard was cleared but the write failed, so the caller can restore.
-pub(crate) fn write(text: &str) -> Result<Lease, Lease> {
+/// Offer `text` lazily as plain text, replacing exactly the snapshotted
+/// clipboard. `Err(None)`: the clipboard was not touched (the item could not be
+/// prepared, or someone copied after the snapshot). `Err(Some(lease))`: the
+/// clipboard was cleared but the write failed.
+pub(crate) fn write(text: &str, saved: &Saved) -> Result<Lease, Option<Lease>> {
     let provider = Provider::new(text);
     let item = NSPasteboardItem::new();
     let plain = NSString::from_str(PLAIN_TEXT);
@@ -107,63 +137,70 @@ pub(crate) fn write(text: &str) -> Result<Lease, Lease> {
         &NSArray::from_slice(&[&*plain]),
     );
     let empty = NSData::new();
-    let marked = [TRANSIENT, CONCEALED, MARKER]
+    let marked = [TRANSIENT, CONCEALED]
         .iter()
         .all(|kind| item.setData_forType(&empty, &NSString::from_str(kind)));
+    if !offered || !marked {
+        return Err(None);
+    }
     let pasteboard = NSPasteboard::generalPasteboard();
+    if pasteboard.changeCount() != saved.generation {
+        return Err(None);
+    }
     // Keep the transcript out of Universal Clipboard/Handoff.
-    pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-    let written = offered
-        && marked
-        && pasteboard.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::<
-            dyn NSPasteboardWriting,
-        >::from_retained(
-            item
-        )]));
+    let generation =
+        pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     let lease = Lease {
-        change_count: pasteboard.changeCount(),
+        generation,
         provider,
     };
-    if written {
+    let item = ProtocolObject::<dyn NSPasteboardWriting>::from_retained(item);
+    if pasteboard.writeObjects(&NSArray::from_retained_slice(&[item])) {
         Ok(lease)
     } else {
-        Err(lease)
+        Err(Some(lease))
     }
 }
 
-/// Stop offering the transcript. Returns whether any process requested it;
-/// that may have been a clipboard utility, so it is diagnostic only.
-pub(crate) fn invalidate(lease: &Lease) -> bool {
+/// Whether any process has requested the transcript. That may have been a
+/// clipboard utility, so it is never proof of insertion.
+pub(crate) fn requested(lease: &Lease) -> bool {
+    lease.provider.ivars().requested.load(Ordering::SeqCst)
+}
+
+/// Stop offering the transcript; a later request receives nothing.
+pub(crate) fn invalidate(lease: &Lease) {
     let ivars = lease.provider.ivars();
     ivars.text.lock().map(|mut text| text.take()).ok();
-    ivars.requested.load(Ordering::SeqCst)
 }
 
 pub(crate) fn owns(lease: &Lease) -> bool {
-    NSPasteboard::generalPasteboard().changeCount() == lease.change_count
+    NSPasteboard::generalPasteboard().changeCount() == lease.generation
 }
 
-pub(crate) fn restore(saved: Saved) -> Result<(), String> {
-    let pasteboard = NSPasteboard::generalPasteboard();
-    pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-    if saved.0.is_empty() {
-        return Ok(());
-    }
-    let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = saved
-        .0
-        .into_iter()
-        .map(|formats| {
-            let item = NSPasteboardItem::new();
-            for (kind, data) in formats {
-                item.setData_forType(&NSData::from_vec(data), &NSString::from_str(&kind));
+/// Restore the snapshot only while `lease` still owns the clipboard. Every
+/// representation is prepared before the ownership check and the clear.
+pub(crate) fn restore(lease: &Lease, saved: Saved) -> Restore {
+    let mut items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+        Vec::with_capacity(saved.items.len());
+    for formats in saved.items {
+        let item = NSPasteboardItem::new();
+        for (kind, data) in formats {
+            if !item.setData_forType(&NSData::from_vec(data), &NSString::from_str(&kind)) {
+                return Restore::PrepareFailed;
             }
-            ProtocolObject::from_retained(item)
-        })
-        .collect();
-    if pasteboard.writeObjects(&NSArray::from_retained_slice(&items)) {
-        Ok(())
+        }
+        items.push(ProtocolObject::from_retained(item));
+    }
+    let pasteboard = NSPasteboard::generalPasteboard();
+    if pasteboard.changeCount() != lease.generation {
+        return Restore::LeftUserCopy;
+    }
+    pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    if items.is_empty() || pasteboard.writeObjects(&NSArray::from_retained_slice(&items)) {
+        Restore::Restored
     } else {
-        Err("Clipboard restore failed".into())
+        Restore::WriteFailed
     }
 }
 
@@ -217,14 +254,14 @@ impl Provider {
     }
 }
 
-/// Bundle identifier and launch time distinguish a relaunched app that reuses a pid.
-pub(crate) fn app_identity(pid: i32) -> Option<(String, Option<u64>)> {
+/// Bundle identifier and launch time distinguish a relaunched app that reuses
+/// a pid. An app without a launch date (launched outside LaunchServices) has no
+/// instance evidence and yields `None`.
+pub(crate) fn app_identity(pid: i32) -> Option<(String, u64)> {
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .filter(|app| !app.isTerminated())?;
     let bundle = app.bundleIdentifier()?.to_string();
-    let launched = app
-        .launchDate()
-        .map(|date| date.timeIntervalSinceReferenceDate().to_bits());
+    let launched = app.launchDate()?.timeIntervalSinceReferenceDate().to_bits();
     Some((bundle, launched))
 }
 
@@ -328,21 +365,26 @@ pub(crate) fn post_paste(pid: i32, key: u16) -> Result<(), String> {
     Ok(())
 }
 
-type Finish = fn(Lease, Saved);
+type Step = fn(Lease, Saved, Stage);
+type Pending = (usize, Lease, Saved, Stage, Step);
 
 thread_local! {
-    /// At most one pending restoration, owned by the main thread.
-    static PENDING: RefCell<Option<(usize, Lease, Saved, Finish)>> = const { RefCell::new(None) };
+    /// At most one pending cleanup step, owned by the main thread.
+    static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
 }
 
-/// Run `finish` from a one-shot main run-loop timer after the restore delay,
-/// unless `take_deferred` claims it first. Nothing blocks or spins the run loop.
-pub(crate) fn defer(lease: Lease, saved: Saved, finish: Finish) {
+/// Run `step` for `stage` from a one-shot main run-loop timer, unless
+/// `take_deferred` claims it first. Nothing blocks or spins the run loop.
+pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
-    let previous = PENDING.with(|p| p.borrow_mut().replace((id, lease, saved, finish)));
-    if let Some((_, lease, saved, finish)) = previous {
-        finish(lease, saved);
+    let delay = match stage {
+        Stage::Offered => REQUEST_DEADLINE_SECONDS,
+        Stage::Requested => RESTORE_GRACE_SECONDS,
+    };
+    let previous = PENDING.with(|p| p.borrow_mut().replace((id, lease, saved, stage, step)));
+    if let Some((_, lease, saved, stage, step)) = previous {
+        step(lease, saved, stage);
     }
     extern "C" fn fire(_: CFRunLoopTimerRef, info: *mut c_void) {
         let id = info as usize;
@@ -354,8 +396,8 @@ pub(crate) fn defer(lease: Lease, saved: Saved, finish: Finish) {
                 None
             }
         });
-        if let Some((_, lease, saved, finish)) = pending {
-            finish(lease, saved);
+        if let Some((_, lease, saved, stage, step)) = pending {
+            step(lease, saved, stage);
         }
     }
     let mut context = CFRunLoopTimerContext {
@@ -366,7 +408,7 @@ pub(crate) fn defer(lease: Lease, saved: Saved, finish: Finish) {
         copyDescription: None,
     };
     let timer = CFRunLoopTimer::new(
-        unsafe { CFAbsoluteTimeGetCurrent() } + RESTORE_DELAY_SECONDS,
+        unsafe { CFAbsoluteTimeGetCurrent() } + delay,
         0.,
         0,
         0,
@@ -376,10 +418,14 @@ pub(crate) fn defer(lease: Lease, saved: Saved, finish: Finish) {
     CFRunLoop::get_main().add_timer(&timer, unsafe { kCFRunLoopCommonModes });
 }
 
-pub(crate) fn take_deferred() -> Option<(Lease, Saved)> {
+pub(crate) fn take_deferred() -> Option<(Lease, Saved, Stage)> {
     PENDING.with(|p| {
         p.borrow_mut()
             .take()
-            .map(|(_, lease, saved, _)| (lease, saved))
+            .map(|(_, lease, saved, stage, _)| (lease, saved, stage))
     })
+}
+
+pub(crate) fn has_deferred() -> bool {
+    PENDING.with(|p| p.borrow().is_some())
 }
