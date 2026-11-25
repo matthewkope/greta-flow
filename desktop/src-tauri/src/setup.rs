@@ -750,15 +750,23 @@ mod main_window_spec_tests {
     #[test]
     fn main_window_defaults_match_measured_floating_size() {
         // Oracle: the captain's stated size (650 x 650 logical points), floating.
-        assert_eq!(MAIN_WINDOW_SPEC.width, 650.0);
-        assert_eq!(MAIN_WINDOW_SPEC.height, 650.0);
-        assert!(MAIN_WINDOW_SPEC.always_on_top);
-        assert!(MAIN_WINDOW_SPEC.resizable);
+        // Checked through the plan a new window is created from.
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+            panic!("a new main window is created when none exists");
+        };
+        assert_eq!(spec, MAIN_WINDOW_SPEC);
+        assert_eq!(spec.width, 650.0);
+        assert_eq!(spec.height, 650.0);
+        assert!(spec.always_on_top);
+        assert!(spec.resizable);
     }
 
     #[test]
     fn main_window_minimum_fits_within_default() {
-        assert!(MAIN_WINDOW_SPEC.min_width <= MAIN_WINDOW_SPEC.width);
-        assert!(MAIN_WINDOW_SPEC.min_height <= MAIN_WINDOW_SPEC.height);
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+            panic!("a new main window is created when none exists");
+        };
+        assert!(spec.min_width <= spec.width);
+        assert!(spec.min_height <= spec.height);
     }
 }

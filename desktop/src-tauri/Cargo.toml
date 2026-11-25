@@ -8,6 +8,8 @@ edition = "2021"
 
 [features]
 test-build = []
+# Isolated build of the compatibility paste experiment; see docs/COMPATIBILITY_PASTE.md.
+compatpaste-build = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

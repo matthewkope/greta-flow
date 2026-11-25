@@ -9,6 +9,7 @@
 
 mod audio;
 mod bindings;
+mod clipboard;
 mod config;
 mod dictionary;
 mod engine;
@@ -189,7 +190,12 @@ fn main() {
         .setup(move |app| {
             use locks::MutexExt;
             use tauri::Manager;
-            let prompt = app.state::<AppState>().cfg.lock_recover().meeting_prompt.clone();
+            let prompt = app
+                .state::<AppState>()
+                .cfg
+                .lock_recover()
+                .meeting_prompt
+                .clone();
             meeting_detect::spawn(app.handle(), prompt);
             setup::initialize(app, startup_plan)
         })
@@ -214,6 +220,7 @@ fn main() {
         tauri::RunEvent::Reopen { .. } => setup::open_main_window(app),
         tauri::RunEvent::Exit => {
             meeting_cmds::finish_on_exit(app);
+            inject::finish_pending_paste();
             log::info!("exiting");
         }
         _ => {}

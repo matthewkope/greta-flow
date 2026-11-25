@@ -22,6 +22,9 @@ pub(crate) fn start_recording(app: &AppHandle) {
         return;
     }
     let snapshot = state.cfg.lock_recover().clone();
+    // Bind the opt-in paste route (experiment build only) to the app instance
+    // in front at key-down. No Accessibility or keyboard-layout calls here.
+    let compatibility = inject::Compatibility::at_key_down(snapshot.compatibility_paste());
     let (context_tx, context_rx) = std::sync::mpsc::channel();
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     {
@@ -55,7 +58,9 @@ pub(crate) fn start_recording(app: &AppHandle) {
     }
     let capture_app = app.clone();
     std::thread::spawn(move || {
-        let target = match inject::on_main_thread(&capture_app, inject::Target::capture) {
+        let target = match inject::on_main_thread(&capture_app, move || {
+            inject::Target::capture(compatibility)
+        }) {
             Ok(target) => Some(target),
             Err(error) => {
                 log::warn!("dictation destination capture failed: {error}");
@@ -228,6 +233,10 @@ pub(crate) fn deliver_result(
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
         let mut route = None;
+        let pasted = sessions
+            .get(id)
+            .and_then(|job| job.target.as_ref())
+            .is_some_and(inject::Target::sends_unconfirmed);
         let result = sessions.deliver(id, text, |target, text| {
             let target = target.ok_or("No safe destination captured; use recovery text")?;
             let mut diag = target.diagnostics();
@@ -243,12 +252,12 @@ pub(crate) fn deliver_result(
         } else {
             sessions.take_history(id)
         };
-        Ok((result, retained, route))
+        Ok((result, retained, route, pasted))
     });
-    let (result, retained) = match delivery {
-        Ok((result, retained, route)) => {
+    let (result, retained, pasted) = match delivery {
+        Ok((result, retained, route, pasted)) => {
             timing.insertion = route;
-            (result, retained)
+            (result, retained, pasted)
         }
         Err(e) => {
             // Scheduling failed before delivery. Preserve the result through
@@ -261,11 +270,12 @@ pub(crate) fn deliver_result(
             } else {
                 sessions.take_history(id)
             };
-            (result, retained)
+            (result, retained, false)
         }
     };
+    // A compatibility paste has no insertion receipt: report it as sent only.
     timing.stage("insertion", insertion);
-    if matches!(result, Ok(true)) {
+    if matches!(result, Ok(true)) && !pasted {
         timing.mark("release_to_inserted");
         timing.inserted();
     }
@@ -277,6 +287,7 @@ pub(crate) fn deliver_result(
         std::thread::spawn(move || refresh_menu(&handle));
     }
     match result {
+        Ok(true) if pasted => "compatibility_paste_sent_unconfirmed",
         Ok(true) => "inserted",
         Ok(false) => "cancelled_or_stale",
         Err(e) => {

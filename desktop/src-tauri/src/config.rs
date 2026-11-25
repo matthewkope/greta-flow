@@ -8,12 +8,32 @@ use std::path::PathBuf;
 
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2";
 
+#[cfg(all(feature = "test-build", feature = "compatpaste-build"))]
+compile_error!("`test-build` and `compatpaste-build` are separate identities; enable at most one");
+
 pub fn storage_name() -> &'static str {
     if cfg!(feature = "test-build") {
         "gretchen-flow-test"
+    } else if cfg!(feature = "compatpaste-build") {
+        "gretchen-flow-compatpaste"
     } else {
         "gretchen-flow"
     }
+}
+
+/// Model cache root, `~/.cache/<name>/models`. The release and test builds
+/// share `gretchen-flow`; only the compatibility paste experiment is separate.
+pub fn models_dir() -> PathBuf {
+    let cache = if cfg!(feature = "compatpaste-build") {
+        "gretchen-flow-compatpaste"
+    } else {
+        "gretchen-flow"
+    };
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache")
+        .join(cache)
+        .join("models")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +144,14 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
+    /// Experimental `compatibility_paste` key, kept opaque in `extra` so no
+    /// build rejects (and then resets) a config over its value. Only a literal
+    /// `true` opts in; only the experiment build acts on it. See
+    /// `docs/COMPATIBILITY_PASTE.md`.
+    pub fn compatibility_paste(&self) -> bool {
+        self.extra.get("compatibility_paste") == Some(&serde_json::Value::Bool(true))
+    }
+
     pub fn for_app(&self, bundle: Option<&str>) -> Self {
         let mut cfg = self.clone();
         let name = bundle
@@ -234,6 +262,108 @@ mod tests {
         assert_eq!(copy.profile.mode, crate::profile::Mode::Literal);
         assert_eq!(copy.vocabulary, snapshot.vocabulary);
         assert!(!copy.streaming);
+    }
+    #[test]
+    fn build_storage_and_model_cache_follow_the_build_identity() {
+        // Names approved for each build identity (release, shared test build,
+        // compatibility paste experiment).
+        let (storage, cache) = if cfg!(feature = "test-build") {
+            ("gretchen-flow-test", "gretchen-flow")
+        } else if cfg!(feature = "compatpaste-build") {
+            ("gretchen-flow-compatpaste", "gretchen-flow-compatpaste")
+        } else {
+            ("gretchen-flow", "gretchen-flow")
+        };
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(
+            config_path(),
+            home.join(".config").join(storage).join("config.json")
+        );
+        assert_eq!(models_dir(), home.join(".cache").join(cache).join("models"));
+        if cfg!(feature = "compatpaste-build") {
+            for shared in ["gretchen-flow", "gretchen-flow-test"] {
+                assert!(!config_path().starts_with(home.join(".config").join(shared)));
+                assert!(!models_dir().starts_with(home.join(".cache").join(shared)));
+            }
+        }
+    }
+
+    /// JSON merge patch (RFC 7396), as `cargo tauri build --config` applies
+    /// an overlay to `tauri.conf.json`.
+    fn merge(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+        match (base, overlay) {
+            (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+                for (key, value) in overlay {
+                    if value.is_null() {
+                        base.remove(key);
+                    } else {
+                        merge(base.entry(key).or_insert(serde_json::Value::Null), value);
+                    }
+                }
+            }
+            (base, overlay) => *base = overlay.clone(),
+        }
+    }
+
+    #[test]
+    fn compatpaste_bundle_identity_is_distinct() {
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let release = read(include_str!("../tauri.conf.json"));
+        let test = read(include_str!("../tauri.test.conf.json"));
+        let mut compat = release.clone();
+        merge(
+            &mut compat,
+            &read(include_str!("../tauri.compatpaste.conf.json")),
+        );
+        assert_eq!(
+            compat["identifier"],
+            "com.matthewkope.gretchenflow.compatpaste"
+        );
+        assert_eq!(compat["productName"], "Greta Flow Compatibility Test");
+        for other in [&release, &test] {
+            assert_ne!(compat["identifier"], other["identifier"]);
+            assert_ne!(compat["productName"], other["productName"]);
+        }
+        assert_eq!(compat["bundle"]["targets"], serde_json::json!(["app"]));
+        // Inherited, not redefined: the Parakeet helper mapping and the
+        // minimum macOS version the app ships with.
+        assert_eq!(
+            compat["bundle"]["resources"],
+            serde_json::json!({"../parakeet/staging/": "parakeet/"})
+        );
+        let mac = &compat["bundle"]["macOS"];
+        assert_eq!(mac["minimumSystemVersion"], "14.0");
+        assert_eq!(mac["signingIdentity"], "-");
+        assert_eq!(mac["entitlements"], "entitlements.plist");
+    }
+
+    #[test]
+    fn compatibility_paste_key_never_discards_other_settings() {
+        assert!(!Config::default().compatibility_paste());
+        for (value, enabled) in [
+            ("true", true),
+            ("false", false),
+            ("null", false),
+            ("\"yes\"", false),
+            ("1", false),
+        ] {
+            let text =
+                format!(r#"{{"history":{{"enabled":false}},"compatibility_paste":{value}}}"#);
+            let cfg: Config = serde_json::from_str(&text).unwrap();
+            assert!(!cfg.history.enabled, "{value}");
+            assert_eq!(cfg.compatibility_paste(), enabled, "{value}");
+            assert_eq!(
+                cfg.for_app(Some("com.microsoft.teams2"))
+                    .compatibility_paste(),
+                enabled
+            );
+            let saved: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(
+                saved["compatibility_paste"],
+                serde_json::from_str::<serde_json::Value>(value).unwrap()
+            );
+        }
     }
 }
 

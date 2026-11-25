@@ -90,7 +90,8 @@ impl Detector {
                 ..Session::default()
             });
             let due = now_ms.saturating_sub(s.since_ms) >= DEBOUNCE_MS;
-            if due && !s.notified && !s.snoozed && !greta_busy && !never_ask.iter().any(|n| n == id) {
+            if due && !s.notified && !s.snoozed && !greta_busy && !never_ask.iter().any(|n| n == id)
+            {
                 s.notified = true;
                 ask.push(id);
             }
@@ -157,7 +158,10 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn action_for(action_id: &str, request_id: &str) -> Action {
-    let Some(bundle) = request_id.strip_prefix(REQUEST_PREFIX).and_then(allowlisted) else {
+    let Some(bundle) = request_id
+        .strip_prefix(REQUEST_PREFIX)
+        .and_then(allowlisted)
+    else {
         return Action::Ignore;
     };
     match action_id {
@@ -235,7 +239,13 @@ fn run(app: AppHandle) {
                 || st.processing.load(Ordering::SeqCst)
         };
         let now_ms = start.elapsed().as_millis() as u64;
-        let result = tick(&cfg, &mut probe, &mut s.detector.lock_recover(), now_ms, busy);
+        let result = tick(
+            &cfg,
+            &mut probe,
+            &mut s.detector.lock_recover(),
+            now_ms,
+            busy,
+        );
         *s.status.lock_recover() = match result {
             Tick::Unavailable => "unavailable",
             _ => "active",
@@ -301,7 +311,11 @@ pub(crate) fn meeting_detect_state() -> DetectState {
     DetectState {
         enabled: cfg.enabled,
         in_app_prompt: cfg.in_app_prompt,
-        status: if cfg.enabled { *s.status.lock_recover() } else { "off" },
+        status: if cfg.enabled {
+            *s.status.lock_recover()
+        } else {
+            "off"
+        },
         permission: *s.permission.lock_recover(),
         apps: APPS
             .iter()
@@ -327,7 +341,11 @@ fn update(app: &AppHandle, change: impl FnOnce(&mut PromptConfig)) -> PromptConf
 }
 
 #[tauri::command]
-pub(crate) fn meeting_detect_set(app: AppHandle, enabled: bool, in_app_prompt: Option<bool>) -> DetectState {
+pub(crate) fn meeting_detect_set(
+    app: AppHandle,
+    enabled: bool,
+    in_app_prompt: Option<bool>,
+) -> DetectState {
     let next = update(&app, |c| {
         c.enabled = enabled;
         if let Some(v) = in_app_prompt {
@@ -343,7 +361,11 @@ pub(crate) fn meeting_detect_set(app: AppHandle, enabled: bool, in_app_prompt: O
 }
 
 #[tauri::command]
-pub(crate) fn meeting_detect_never(app: AppHandle, bundle: String, never: bool) -> Result<DetectState, String> {
+pub(crate) fn meeting_detect_never(
+    app: AppHandle,
+    bundle: String,
+    never: bool,
+) -> Result<DetectState, String> {
     let Some(id) = APPS.iter().map(|(id, _)| *id).find(|id| *id == bundle) else {
         return Err("Unknown app.".into());
     };
@@ -364,14 +386,14 @@ pub(crate) fn meeting_prompt_dismiss() {
 // ---- platform probe ----
 
 mod platform {
+    use core_foundation::base::TCFType;
+    use core_foundation::string::{CFString, CFStringRef};
     use coreaudio_sys::{
         kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain,
         kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
         kAudioProcessPropertyIsRunningInput, AudioObjectGetPropertyData,
         AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
     };
-    use core_foundation::base::TCFType;
-    use core_foundation::string::{CFString, CFStringRef};
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
@@ -393,14 +415,17 @@ mod platform {
             objc2::rc::autoreleasepool(|_| {
                 let ws: Option<Retained<AnyObject>> = unsafe { msg_send![cls, sharedWorkspace] };
                 let ws = ws.ok_or(())?;
-                let apps: Option<Retained<AnyObject>> = unsafe { msg_send![&*ws, runningApplications] };
+                let apps: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![&*ws, runningApplications] };
                 let apps = apps.ok_or(())?;
                 let count: usize = unsafe { msg_send![&*apps, count] };
                 let mut out = Vec::new();
                 for i in 0..count {
-                    let app: Option<Retained<AnyObject>> = unsafe { msg_send![&*apps, objectAtIndex: i] };
+                    let app: Option<Retained<AnyObject>> =
+                        unsafe { msg_send![&*apps, objectAtIndex: i] };
                     let Some(app) = app else { continue };
-                    let id: Option<Retained<NSString>> = unsafe { msg_send![&*app, bundleIdentifier] };
+                    let id: Option<Retained<NSString>> =
+                        unsafe { msg_send![&*app, bundleIdentifier] };
                     if let Some(id) = id.map(|s| s.to_string()) {
                         // Only allowlisted ids leave this function.
                         if super::allowlisted(&id).is_some() {
@@ -416,12 +441,19 @@ mod platform {
             let list = address(kAudioHardwarePropertyProcessObjectList);
             let mut size = 0u32;
             let status = unsafe {
-                AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, std::ptr::null(), &mut size)
+                AudioObjectGetPropertyDataSize(
+                    kAudioObjectSystemObject,
+                    &list,
+                    0,
+                    std::ptr::null(),
+                    &mut size,
+                )
             };
             if status != 0 {
                 return Err(());
             }
-            let mut ids = vec![0 as AudioObjectID; size as usize / std::mem::size_of::<AudioObjectID>()];
+            let mut ids =
+                vec![0 as AudioObjectID; size as usize / std::mem::size_of::<AudioObjectID>()];
             let mut size = std::mem::size_of_val(ids.as_slice()) as u32;
             let status = unsafe {
                 AudioObjectGetPropertyData(
@@ -443,7 +475,14 @@ mod platform {
                 let mut size = std::mem::size_of::<u32>() as u32;
                 let addr = address(kAudioProcessPropertyIsRunningInput);
                 let status = unsafe {
-                    AudioObjectGetPropertyData(id, &addr, 0, std::ptr::null(), &mut size, (&mut running as *mut u32).cast())
+                    AudioObjectGetPropertyData(
+                        id,
+                        &addr,
+                        0,
+                        std::ptr::null(),
+                        &mut size,
+                        (&mut running as *mut u32).cast(),
+                    )
                 };
                 if status != 0 || running == 0 {
                     continue;
@@ -452,7 +491,14 @@ mod platform {
                 let mut size = std::mem::size_of::<CFStringRef>() as u32;
                 let addr = address(kAudioProcessPropertyBundleID);
                 let status = unsafe {
-                    AudioObjectGetPropertyData(id, &addr, 0, std::ptr::null(), &mut size, (&mut name as *mut CFStringRef).cast())
+                    AudioObjectGetPropertyData(
+                        id,
+                        &addr,
+                        0,
+                        std::ptr::null(),
+                        &mut size,
+                        (&mut name as *mut CFStringRef).cast(),
+                    )
                 };
                 if status != 0 || name.is_null() {
                     continue;
@@ -515,7 +561,8 @@ mod notify {
     fn center() -> Option<Retained<AnyObject>> {
         let bundle_cls = AnyClass::get(c"NSBundle")?;
         let main: Option<Retained<AnyObject>> = unsafe { msg_send![bundle_cls, mainBundle] };
-        let id: Option<Retained<NSString>> = main.and_then(|b| unsafe { msg_send![&*b, bundleIdentifier] });
+        let id: Option<Retained<NSString>> =
+            main.and_then(|b| unsafe { msg_send![&*b, bundleIdentifier] });
         id?;
         let cls = AnyClass::get(c"UNUserNotificationCenter")?;
         unsafe { msg_send![cls, currentNotificationCenter] }
@@ -568,7 +615,9 @@ mod notify {
             return;
         };
         let handler = RcBlock::new(|settings: *mut AnyObject| {
-            let Some(settings) = (unsafe { settings.as_ref() }) else { return };
+            let Some(settings) = (unsafe { settings.as_ref() }) else {
+                return;
+            };
             let status: isize = unsafe { msg_send![settings, authorizationStatus] };
             *shared().permission.lock_recover() = match status {
                 0 => "not-determined",
@@ -576,7 +625,8 @@ mod notify {
                 _ => "allowed",
             };
         });
-        let _: () = unsafe { msg_send![&*center, getNotificationSettingsWithCompletionHandler: &*handler] };
+        let _: () =
+            unsafe { msg_send![&*center, getNotificationSettingsWithCompletionHandler: &*handler] };
     }
 
     pub(super) fn request_authorization() {
@@ -587,8 +637,9 @@ mod notify {
         let handler = RcBlock::new(|_granted: Bool, _error: *mut AnyObject| refresh_permission());
         // Alert | Sound.
         let options: usize = (1 << 2) | (1 << 1);
-        let _: () =
-            unsafe { msg_send![&*center, requestAuthorizationWithOptions: options, completionHandler: &*handler] };
+        let _: () = unsafe {
+            msg_send![&*center, requestAuthorizationWithOptions: options, completionHandler: &*handler]
+        };
     }
 
     /// Post the prompt; `false` if notifications can't be used.
@@ -603,15 +654,18 @@ mod notify {
         let content: Retained<AnyObject> = unsafe { msg_send![content_cls, new] };
         let title = format!("{} is using your microphone", super::app_name(bundle));
         let _: () = unsafe { msg_send![&*content, setTitle: &*nsstr(&title)] };
-        let _: () = unsafe { msg_send![&*content, setBody: &*nsstr("Take meeting notes with Greta?")] };
+        let _: () =
+            unsafe { msg_send![&*content, setBody: &*nsstr("Take meeting notes with Greta?")] };
         let _: () = unsafe { msg_send![&*content, setCategoryIdentifier: &*nsstr(CATEGORY)] };
         let id = format!("{REQUEST_PREFIX}{bundle}");
         let nil: *const AnyObject = std::ptr::null();
-        let request: Retained<AnyObject> =
-            unsafe { msg_send![req_cls, requestWithIdentifier: &*nsstr(&id), content: &*content, trigger: nil] };
+        let request: Retained<AnyObject> = unsafe {
+            msg_send![req_cls, requestWithIdentifier: &*nsstr(&id), content: &*content, trigger: nil]
+        };
         let nil_handler: *const Block<dyn Fn(*mut AnyObject)> = std::ptr::null();
-        let _: () =
-            unsafe { msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: nil_handler] };
+        let _: () = unsafe {
+            msg_send![&*center, addNotificationRequest: &*request, withCompletionHandler: nil_handler]
+        };
         true
     }
 }
@@ -664,21 +718,36 @@ mod tests {
         let (mut p, mut d) = (zoom_in_call(), Detector::default());
         assert_eq!(tick(&on(), &mut p, &mut d, 0, false), Tick::Ask(vec![]));
         assert_eq!(tick(&on(), &mut p, &mut d, 4_999, false), Tick::Ask(vec![]));
-        assert_eq!(tick(&on(), &mut p, &mut d, 5_000, false), Tick::Ask(vec!["us.zoom.xos"]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 5_000, false),
+            Tick::Ask(vec!["us.zoom.xos"])
+        );
     }
 
     #[test]
     fn asks_once_per_continuous_input_session() {
         let (mut p, mut d) = (zoom_in_call(), Detector::default());
         tick(&on(), &mut p, &mut d, 0, false);
-        assert_eq!(tick(&on(), &mut p, &mut d, 6_000, false), Tick::Ask(vec!["us.zoom.xos"]));
-        assert_eq!(tick(&on(), &mut p, &mut d, 60_000, false), Tick::Ask(vec![]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 6_000, false),
+            Tick::Ask(vec!["us.zoom.xos"])
+        );
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 60_000, false),
+            Tick::Ask(vec![])
+        );
         // Input stops, then a new session starts: one more prompt after 5 s.
         p.capturing.clear();
         tick(&on(), &mut p, &mut d, 62_000, false);
         p.capturing = vec!["us.zoom.xos".into()];
-        assert_eq!(tick(&on(), &mut p, &mut d, 64_000, false), Tick::Ask(vec![]));
-        assert_eq!(tick(&on(), &mut p, &mut d, 69_000, false), Tick::Ask(vec!["us.zoom.xos"]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 64_000, false),
+            Tick::Ask(vec![])
+        );
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 69_000, false),
+            Tick::Ask(vec!["us.zoom.xos"])
+        );
     }
 
     #[test]
@@ -686,19 +755,28 @@ mod tests {
         let (mut p, mut d) = (zoom_in_call(), Detector::default());
         tick(&on(), &mut p, &mut d, 0, false);
         d.snooze("us.zoom.xos");
-        assert_eq!(tick(&on(), &mut p, &mut d, 10_000, false), Tick::Ask(vec![]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 10_000, false),
+            Tick::Ask(vec![])
+        );
         p.capturing.clear();
         tick(&on(), &mut p, &mut d, 12_000, false);
         p.capturing = vec!["us.zoom.xos".into()];
         tick(&on(), &mut p, &mut d, 14_000, false);
-        assert_eq!(tick(&on(), &mut p, &mut d, 19_000, false), Tick::Ask(vec!["us.zoom.xos"]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 19_000, false),
+            Tick::Ask(vec!["us.zoom.xos"])
+        );
     }
 
     #[test]
     fn disabled_setting_does_not_poll() {
         let (mut p, mut d) = (zoom_in_call(), Detector::default());
         for t in [0, 5_000, 10_000] {
-            assert_eq!(tick(&PromptConfig::default(), &mut p, &mut d, t, false), Tick::Disabled);
+            assert_eq!(
+                tick(&PromptConfig::default(), &mut p, &mut d, t, false),
+                Tick::Disabled
+            );
         }
         assert_eq!(p.calls, 0);
     }
@@ -712,11 +790,17 @@ mod tests {
         };
         let mut d = Detector::default();
         tick(&on(), &mut p, &mut d, 0, false);
-        assert_eq!(tick(&on(), &mut p, &mut d, 10_000, false), Tick::Ask(vec![]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 10_000, false),
+            Tick::Ask(vec![])
+        );
         assert!(d.sessions.is_empty());
         assert_eq!(allowlisted("com.example.recorder"), None);
         assert_eq!(allowlisted("us.zoom.xosx"), None);
-        assert_eq!(allowlisted("com.microsoft.teams2.helper"), Some("com.microsoft.teams2"));
+        assert_eq!(
+            allowlisted("com.microsoft.teams2.helper"),
+            Some("com.microsoft.teams2")
+        );
     }
 
     #[test]
@@ -727,7 +811,10 @@ mod tests {
         };
         let mut d = Detector::default();
         tick(&on(), &mut p, &mut d, 0, false);
-        assert_eq!(tick(&on(), &mut p, &mut d, 10_000, false), Tick::Ask(vec![]));
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 10_000, false),
+            Tick::Ask(vec![])
+        );
     }
 
     #[test]
@@ -739,7 +826,10 @@ mod tests {
             never_ask: vec!["us.zoom.xos".into()],
             ..on()
         };
-        assert_eq!(tick(&never, &mut p, &mut d, 20_000, false), Tick::Ask(vec![]));
+        assert_eq!(
+            tick(&never, &mut p, &mut d, 20_000, false),
+            Tick::Ask(vec![])
+        );
     }
 
     #[test]
@@ -750,7 +840,10 @@ mod tests {
         };
         let mut d = Detector::default();
         assert_eq!(tick(&on(), &mut p, &mut d, 0, false), Tick::Unavailable);
-        assert_eq!(tick(&on(), &mut p, &mut d, 10_000, false), Tick::Unavailable);
+        assert_eq!(
+            tick(&on(), &mut p, &mut d, 10_000, false),
+            Tick::Unavailable
+        );
     }
 
     #[test]
@@ -764,8 +857,14 @@ mod tests {
             action_for(ACTION_NOT_NOW, "greta.meeting.us.zoom.xos"),
             Action::Snooze("us.zoom.xos")
         );
-        assert_eq!(action_for(ACTION_TAKE, "greta.meeting.com.example.x"), Action::Ignore);
-        assert_eq!(action_for("other", "greta.meeting.us.zoom.xos"), Action::Ignore);
+        assert_eq!(
+            action_for(ACTION_TAKE, "greta.meeting.com.example.x"),
+            Action::Ignore
+        );
+        assert_eq!(
+            action_for("other", "greta.meeting.us.zoom.xos"),
+            Action::Ignore
+        );
     }
 
     #[test]
