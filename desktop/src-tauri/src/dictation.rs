@@ -24,7 +24,7 @@ pub(crate) fn start_recording(app: &AppHandle) {
     let snapshot = state.cfg.lock_recover().clone();
     // Bind the opt-in paste route (experiment build only) to the app instance
     // in front at key-down. No Accessibility or keyboard-layout calls here.
-    let compatibility = inject::Compatibility::at_key_down(snapshot.compatibility_paste);
+    let compatibility = inject::Compatibility::at_key_down(snapshot.compatibility_paste());
     let (context_tx, context_rx) = std::sync::mpsc::channel();
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     {

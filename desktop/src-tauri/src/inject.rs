@@ -95,12 +95,16 @@ impl Compatibility {
     /// value takes effect only in the dedicated `compatpaste-build` experiment
     /// build; every other build ignores it and reads no foreground state.
     pub fn at_key_down(compatibility_paste: bool) -> Self {
+        Self::decide(compatibility_paste, foreground)
+    }
+
+    fn decide(compatibility_paste: bool, read: impl FnOnce() -> Option<Foreground>) -> Self {
         if !(cfg!(feature = "compatpaste-build") && compatibility_paste) {
             return Self::default();
         }
         Self {
             clipboard_paste: true,
-            key_down: foreground(),
+            key_down: read(),
         }
     }
 }
@@ -168,6 +172,8 @@ trait Backend {
     fn clipboard_requested(&self, lease: &Self::Lease) -> bool;
     fn invalidate_clipboard(&self, lease: &Self::Lease);
     fn owns_clipboard(&self, lease: &Self::Lease) -> bool;
+    /// Whether the offer's request deadline has passed.
+    fn clipboard_expired(&self, lease: &Self::Lease) -> bool;
     /// Prepares every representation, then restores only while `lease` owns
     /// the clipboard.
     fn restore_clipboard(&self, lease: &Self::Lease, saved: Self::Saved) -> Restore;
@@ -349,7 +355,9 @@ fn paste<B: Backend>(backend: &B, pid: i32, app: &AppIdentity, text: &str) -> Re
     // Revalidate after the clipboard work; ownership is checked last so the
     // chord can never paste someone else's clipboard contents.
     let checked = ready(key).and_then(|()| {
-        if backend.owns_clipboard(&lease) {
+        if backend.clipboard_expired(&lease) {
+            Err("Paste offer expired before the chord; transcript retained for recovery".into())
+        } else if backend.owns_clipboard(&lease) {
             Ok(())
         } else {
             Err("Clipboard changed before paste; transcript retained for recovery".into())
@@ -713,6 +721,9 @@ impl Backend for Mac {
     fn owns_clipboard(&self, lease: &Self::Lease) -> bool {
         crate::clipboard::owns(lease)
     }
+    fn clipboard_expired(&self, lease: &Self::Lease) -> bool {
+        crate::clipboard::expired(lease)
+    }
     fn restore_clipboard(&self, lease: &Self::Lease, saved: Self::Saved) -> Restore {
         crate::clipboard::restore(lease, saved)
     }
@@ -1042,6 +1053,9 @@ mod tests {
         fn owns_clipboard(&self, lease: &FakeLease) -> bool {
             self.clip.borrow().change == lease.0
         }
+        fn clipboard_expired(&self, lease: &FakeLease) -> bool {
+            lease.1.expired(self.now())
+        }
         fn restore_clipboard(&self, lease: &FakeLease, saved: (u64, String)) -> Restore {
             let mut clip = self.clip.borrow_mut();
             if clip.change != lease.0 {
@@ -1341,20 +1355,53 @@ mod tests {
     }
 
     #[test]
-    fn only_the_experiment_build_honors_the_config_flag() {
-        assert!(!Compatibility::at_key_down(false).clipboard_paste);
-        let enabled = Compatibility::at_key_down(true);
+    fn only_the_experiment_build_reads_key_down_and_enables_the_route() {
+        let backend = Fake::paste_ready();
+        let reads = Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            foreground_of(&backend)
+        };
+        let disabled = Compatibility::decide(false, read);
+        assert!(!disabled.clipboard_paste && disabled.key_down.is_none());
+        assert_eq!(reads.get(), 0);
+
+        let enabled = Compatibility::decide(true, read);
         #[cfg(feature = "compatpaste-build")]
-        assert!(enabled.clipboard_paste);
+        {
+            assert_eq!(reads.get(), 1);
+            assert_eq!(
+                enabled.key_down,
+                Some(Foreground {
+                    pid: 42,
+                    app: teams()
+                })
+            );
+            let (target, pid) = Destination::capture(&backend, enabled).unwrap();
+            assert_eq!(pid, 42);
+            assert!(matches!(target, Destination::Paste { pid: 42, .. }));
+        }
         #[cfg(not(feature = "compatpaste-build"))]
         {
-            assert!(!enabled.clipboard_paste);
-            assert!(enabled.key_down.is_none());
-            // Ordinary and test builds never reach the paste route.
-            let backend = Fake::paste_ready();
+            // Ordinary and test builds never read foreground state or paste.
+            assert_eq!(reads.get(), 0);
+            assert!(!enabled.clipboard_paste && enabled.key_down.is_none());
             assert!(Destination::capture(&backend, enabled).is_err());
             untouched(&backend);
         }
+    }
+
+    #[test]
+    fn an_offer_that_expires_before_the_chord_is_not_posted() {
+        let backend = Fake::paste_ready();
+        let target = paste_target(&backend);
+        backend
+            .after_write
+            .set(Some(|b| b.advance(REQUEST_DEADLINE_SECONDS + 0.1)));
+        assert!(target.insert(&backend, "text").is_err());
+        assert!(backend.posted.borrow().is_empty());
+        assert!(backend.pending.borrow().is_none());
+        assert_eq!(backend.clip.borrow().contents, "user copy");
     }
 
     #[test]

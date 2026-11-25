@@ -29,7 +29,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSData, NSString};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -174,6 +174,10 @@ pub(crate) fn requested(lease: &Lease) -> bool {
     lease.provider.ivars().requested()
 }
 
+pub(crate) fn expired(lease: &Lease) -> bool {
+    lease.provider.ivars().expired(Instant::now())
+}
+
 pub(crate) fn invalidate(lease: &Lease) {
     lease.provider.ivars().withdraw();
 }
@@ -223,7 +227,7 @@ impl Offer {
     }
 
     pub(crate) fn supply(&self, now: Instant) -> Option<String> {
-        if now > self.deadline {
+        if self.expired(now) {
             self.withdraw();
             return None;
         }
@@ -234,6 +238,10 @@ impl Offer {
 
     pub(crate) fn withdraw(&self) {
         self.text.lock().map(|mut text| text.take()).ok();
+    }
+
+    pub(crate) fn expired(&self, now: Instant) -> bool {
+        now > self.deadline
     }
 
     pub(crate) fn requested(&self) -> bool {
@@ -392,7 +400,7 @@ pub(crate) fn post_paste(pid: i32, key: u16) -> Result<(), String> {
 }
 
 type Step = fn(Lease, Saved, Stage);
-type Pending = (usize, Lease, Saved, Stage, Step);
+type Pending = (Lease, Saved, Stage, Step);
 
 thread_local! {
     /// At most one pending cleanup step, owned by the main thread.
@@ -404,8 +412,6 @@ thread_local! {
 /// Callers schedule only into an empty slot: a new paste refuses while one is
 /// pending, and the timer takes its slot before scheduling the grace step.
 pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
-    static NEXT: AtomicUsize = AtomicUsize::new(1);
-    let id = NEXT.fetch_add(1, Ordering::SeqCst);
     let delay = match stage {
         Stage::Offered => REQUEST_DEADLINE_SECONDS,
         Stage::Requested => RESTORE_GRACE_SECONDS,
@@ -416,25 +422,17 @@ pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
             p.is_none(),
             "only one compatibility paste cleanup may be pending"
         );
-        *p = Some((id, lease, saved, stage, step));
+        *p = Some((lease, saved, stage, step));
     });
-    extern "C" fn fire(_: CFRunLoopTimerRef, info: *mut c_void) {
-        let id = info as usize;
-        let pending = PENDING.with(|p| {
-            let mut p = p.borrow_mut();
-            if p.as_ref().is_some_and(|(pending, ..)| *pending == id) {
-                p.take()
-            } else {
-                None
-            }
-        });
-        if let Some((_, lease, saved, stage, step)) = pending {
+    extern "C" fn fire(_: CFRunLoopTimerRef, _: *mut c_void) {
+        let pending = PENDING.with(|p| p.borrow_mut().take());
+        if let Some((lease, saved, stage, step)) = pending {
             step(lease, saved, stage);
         }
     }
     let mut context = CFRunLoopTimerContext {
         version: 0,
-        info: id as *mut c_void,
+        info: std::ptr::null_mut(),
         retain: None,
         release: None,
         copyDescription: None,
@@ -454,7 +452,7 @@ pub(crate) fn take_deferred() -> Option<(Lease, Saved, Stage)> {
     PENDING.with(|p| {
         p.borrow_mut()
             .take()
-            .map(|(_, lease, saved, stage, _)| (lease, saved, stage))
+            .map(|(lease, saved, stage, _)| (lease, saved, stage))
     })
 }
 

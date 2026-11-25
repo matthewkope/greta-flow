@@ -24,10 +24,11 @@ ENTITLEMENTS="$TAURI_DIR/entitlements.plist"
 
 # Exactly one identity whose full common name is "$CERT"; sign by its hash so
 # codesign cannot pick a partial-name match. No -v: the self-signed
-# certificate is not "trusted" but signs fine. The listing repeats identities,
-# so hashes are de-duplicated.
+# certificate is not "trusted" but signs fine; only the quoted name is
+# compared, not trailing annotations such as (CSSMERR_TP_NOT_TRUSTED). The
+# listing repeats identities, so hashes are de-duplicated.
 IDENTITIES="$(security find-identity -p codesigning \
-  | awk -v name="\"$CERT\"" '$1 ~ /^[0-9]+\)$/ && substr($0, index($0, "\"")) == name { print $2 }' \
+  | awk -v name="\"$CERT\"" '$1 ~ /^[0-9]+\)$/ && match($0, /"[^"]*"/) && substr($0, RSTART, RLENGTH) == name { print $2 }' \
   | sort -u)"
 COUNT="$(printf '%s' "$IDENTITIES" | grep -c . || true)"
 if [[ "$COUNT" != 1 ]]; then

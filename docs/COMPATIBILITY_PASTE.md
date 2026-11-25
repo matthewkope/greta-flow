@@ -57,7 +57,10 @@ the experiment build's own model download there.
 the key even when it is `true`: they never read the key-down foreground app
 for this route and never paste through the clipboard. In the experiment
 build, set `"compatibility_paste": true` in
-`~/.config/gretchen-flow-compatpaste/config.json` and restart the app. To
+`~/.config/gretchen-flow-compatpaste/config.json` and restart the app. Only
+a literal `true` opts in; any other value leaves the route off. Every build
+keeps the key as an opaque, preserved setting, so no value of it makes a
+build discard the rest of the config (for example a disabled history). To
 opt out, set it to `false` or remove the key. The value is read once per
 recording, at key-down. There is no menu or settings control yet.
 
@@ -69,9 +72,14 @@ decision and testing.
 
 ## Privacy notice
 
-- For up to about 2 seconds the transcript is offered on the general
-  clipboard. Any app or clipboard utility that reads the clipboard during that
-  time can see it, and some may keep it in their history.
+- The transcript is on the general clipboard while the paste is pending. The
+  provider supplies it only to a *first request* made within 1.5 s of the
+  write. Once supplied, macOS keeps that copy on the clipboard, and any later
+  reader gets it without asking Greta, until cleanup replaces it: normally
+  about 2 seconds after the write, but later if Greta's main run loop is busy
+  and its timers run late (or until another copy, if Greta's restore is
+  skipped because someone copied first). Any app or clipboard utility that reads the clipboard
+  meanwhile can see it, and some may keep it in their history.
 - Greta marks its clipboard entry with the `org.nspasteboard.TransientType`
   and `org.nspasteboard.ConcealedType` conventions. Clipboard managers that
   follow these conventions skip the entry; managers that ignore them may keep
@@ -143,24 +151,28 @@ below leaves the transcript in recovery:
    prepared, or the change count is no longer the snapshot's, nothing is
    cleared. Otherwise Greta clears the clipboard, keeps the change count that
    the clear returned as its lease, and writes its item only if that change
-   count is still current (so a copy made just after the clear never has the
-   transcript appended to it). The transcript is offered only until the
-   request deadline, 1.5 s after the write.
+   count is still current, so a copy made just after the clear normally does
+   not get the transcript appended to it (the check-to-write race below still
+   applies). The provider answers a first request only until the request
+   deadline, 1.5 s after the write.
 7. **Check before the chord.** Greta repeats the destination, held-key and
    app-instance checks, resolves the Command-V key again and refuses if the
-   layout now maps it differently, and finally confirms its lease still owns
-   the clipboard. On any failure it withdraws the transcript and restores the
+   layout now maps it differently, refuses if the request deadline has
+   already passed (so no chord is sent for an offer that would supply
+   nothing), and finally confirms its lease still owns the clipboard. On any failure it withdraws the transcript and restores the
    snapshot (only while it still owns the clipboard) and does not paste.
 8. **Paste.** Greta posts exactly one Command-V key-down/key-up pair to the
    captured pid. It never sends Return, and it never retries automatically.
 9. **Cleanup.** A bounded state machine runs from one-shot main run-loop
    timers; it never blocks, spins the run loop, or holds the session lock.
-   - The provider decides timeliness itself: a request after the deadline
-     receives nothing and does not count as requested, even if the cleanup
-     timer has not run yet because the main run loop was busy. When the timer
-     runs, it only acts on that decision.
-   - **Not requested:** the transcript is withdrawn, so a late paste receives
-     nothing. The previous clipboard is **not** restored and the snapshot is
+   - The provider decides timeliness itself: a *first* request after the
+     deadline receives nothing and does not count as requested, even if the
+     cleanup timer has not run yet because the main run loop was busy. When
+     the timer runs, it only acts on that decision. Text already supplied to
+     a timely request stays readable by anyone until cleanup replaces it, and
+     cleanup can run late when the run loop is busy.
+   - **Not requested:** the transcript is withdrawn, so a late first
+     request receives nothing. The previous clipboard is **not** restored and the snapshot is
      dropped; the log records `previous_clipboard_restored: false`. The
      clipboard holds Greta's empty entry until you copy something, and later
      pastes are refused until then.
@@ -265,17 +277,23 @@ afterwards. This needs history enabled.
   restored when the app, a key, secure input, AX, the app identity, or the
   Command-V key changes after the write. An intervening copy also aborts, and
   that copy is kept.
-- **Cleanup.** The text is offered once. Unrequested: withdrawn, never
-  restored, and late reads get nothing. Requested: restored only after the
+- **Cleanup.** The provider supplies the text to one first request.
+  Unrequested: withdrawn, never restored, and a late first request gets
+  nothing. Requested: restored only after the
   grace step and only while owned. Intervening copies are never overwritten.
-  A request after the deadline (even before cleanup runs) supplies nothing and
-  never leads to a restore. A new paste is refused while one settles. Quit
+  A first request after the deadline (even before cleanup runs) supplies
+  nothing and never leads to a restore. An offer that expires before the
+  chord is not posted; the clipboard is restored instead. A new paste is refused while one settles. Quit
   settles with the same rules. Write, preparation and event failures are
   handled. The fake clipboard uses the production `Offer` (the provider's
   supply/withdraw/deadline logic), which `clipboard.rs` also tests directly.
-- **Build gate.** `Compatibility::at_key_down(true)` enables the route only
-  with `--features compatpaste-build`; ordinary and `test-build` builds refuse
-  it. Enabling both features is a compile error.
+- **Build gate.** The key-down decision is driven with a controlled
+  foreground reader: with `--features compatpaste-build` an opted-in
+  recording reads the supplied Teams instance once and captures the paste
+  route; disabled recordings, ordinary builds and `test-build` builds read
+  nothing and refuse the route. Enabling both features is a compile error.
+  `config.rs` tests check that any `compatibility_paste` value keeps the rest
+  of the config (such as disabled history) and that only `true` opts in.
 - **Session rules.** One chord, no route switch, no retry, controls flattened.
   Cancelled and superseded sessions never paste.
 - **Build identity.** `config.rs` tests check the storage and model-cache
@@ -289,44 +307,31 @@ lookup) is compiled and linted but has not been run.
 
 ## Live trials (supervised, not yet run)
 
-Scope of consent: the user has authorized only a restricted, supervised
-experiment with disposable, known test clipboard contents, coordinated through
+Scope of consent: the user has authorized only one restricted, supervised
+attempt with disposable, known test clipboard contents, coordinated through
 MAIN. This is scoped experiment consent, not a waiver of the races above and
 not approval to merge or release. Use with real or arbitrary clipboard
 contents stays gated on a separate decision.
 
-No live run happens without consent coordinated through MAIN. Each trial is a
-single attempt with no automatic retry. Before **each** trial:
+The authorized attempt, and nothing more:
 
-1. Use the experiment build only, with `compatibility_paste` enabled in its
-   own config.
-2. Clear the clipboard, or copy a disposable, known marker such as
-   `DISPOSABLE-CLIPBOARD-<n>`, so nothing private can be pasted late or lost.
-3. Use only an empty, unsent, current Teams compose field in a disposable
-   chat, never a real conversation; do not press Return.
-4. Do not copy anything else, in any app, during the attempt.
-5. Afterwards, record the outcome, the cleanup log line, and what the
-   clipboard and the Teams field contain. Copy a fresh disposable marker
-   before the next trial (an unrequested paste leaves Greta's empty entry,
-   which refuses the next paste).
+1. Do nothing until MAIN coordinates the start.
+2. Use the experiment build only, with `compatibility_paste` set to `true`
+   in its own config and an ordinary accelerator hotkey (not Fn/Globe, so no
+   Input Monitoring grant is needed).
+3. At the coordinated start, the user copies known, disposable text (for
+   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents.
+4. Focus an empty, unsent, current compose field in the new Teams client
+   (`com.microsoft.teams2`) in a disposable chat. Do not press Return.
+5. Do not copy anything, in any app, during the attempt.
+6. Dictate once. There is no retry, automatic or manual, within this
+   authorization.
+7. Record the outcome line, the cleanup log line, what the compose field
+   contains and what the clipboard contains. Leave the message unsent.
 
-| # | Case | Expected |
-|---|---|---|
-| P1–P3 | Teams chat compose, channel reply, meeting chat | Pasted once, not sent; marker restored |
-| P4 | Teams search box | Text lands in search (documented wrong-field limit) |
-| P5 | Multi-sentence with a spoken new line | One line, message not sent |
-| P6 | Switch apps between key-down and release | No paste; recovery kept; clipboard unchanged |
-| P7 | Hold Shift/Command at delivery | Refused; clipboard unchanged |
-| P8 | Clipboard holds a Finder file or image | Refused; clipboard unchanged |
-| P9 | Clipboard holds disposable rich text from TextEdit/Safari | Pasted and restored, or refused if extra formats; record which |
-| P10 | Secure Event Input on | Refused |
-| P11 | Teams sign-in password field, if reachable | Refused; otherwise record as a known gap |
-| P12 | Teams relaunched during transcription | Refused (launch time differs) |
-| P13 | Teams non-text area focused | Nothing pasted; record the data-request flag and whether the marker was restored |
-| P14 | Clipboard manager running | Record whether the transcript appears in its history |
-| P15 | `post_to_pid` accepted by Teams | Record; if not, the route does not work in Teams |
-| P16 | Non-QWERTY layout (e.g. Dvorak – QWERTY ⌘) | Command-V resolved correctly, or refused |
-| P17 | Second dictation within 2 s of the first | Second refused; recovery kept |
-| R1–R7 | TextEdit, browsers, Notes, Slack, VS Code, Terminal; unlisted app without focus | Same route and result as with the option off |
+Any other live case (other Teams fields, password fields, other apps,
+repeated dictations, real clipboard contents) is **NOT AUTHORIZED** and is
+not part of this procedure; such cases are covered only by the offline
+fake-backend tests above.
 
 Run the three commands in `CLAUDE.md` for the offline checks.
