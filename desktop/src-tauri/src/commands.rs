@@ -289,6 +289,27 @@ pub(crate) fn download_recommended_model(app: AppHandle) {
     }
 }
 
+/// Teams compatibility paste opt-in (off by default). Read once per
+/// recording at key-down, so a change applies to the next dictation.
+#[tauri::command]
+pub(crate) fn compatibility_paste_state(app: AppHandle) -> bool {
+    app.state::<AppState>()
+        .cfg
+        .lock_recover()
+        .compatibility_paste()
+}
+
+#[tauri::command]
+pub(crate) fn compatibility_paste_set(app: AppHandle, enabled: bool) -> bool {
+    let mut cfg = crate::config::Config::load();
+    cfg.set_compatibility_paste(enabled);
+    cfg.save();
+    let state = app.state::<AppState>();
+    let mut live = state.cfg.lock_recover();
+    live.set_compatibility_paste(enabled);
+    live.compatibility_paste()
+}
+
 #[tauri::command]
 pub(crate) fn close_setup(app: AppHandle) {
     if let Some(window) = app.get_webview_window("setup") {

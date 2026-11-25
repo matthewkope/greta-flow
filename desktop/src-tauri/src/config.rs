@@ -144,12 +144,21 @@ pub fn config_path() -> PathBuf {
 }
 
 impl Config {
-    /// Experimental `compatibility_paste` key, kept opaque in `extra` so no
-    /// build rejects (and then resets) a config over its value. Only a literal
-    /// `true` opts in; only the experiment build acts on it. See
-    /// `docs/COMPATIBILITY_PASTE.md`.
+    /// Opt-in `compatibility_paste` key (off by default), kept opaque in
+    /// `extra` so no build rejects (and then resets) a config over its value.
+    /// Only a literal `true` opts in. See `docs/COMPATIBILITY_PASTE.md`.
     pub fn compatibility_paste(&self) -> bool {
         self.extra.get("compatibility_paste") == Some(&serde_json::Value::Bool(true))
+    }
+
+    /// Turning it off removes the key; other settings are untouched.
+    pub fn set_compatibility_paste(&mut self, enabled: bool) {
+        if enabled {
+            self.extra
+                .insert("compatibility_paste".into(), serde_json::Value::Bool(true));
+        } else {
+            self.extra.remove("compatibility_paste");
+        }
     }
 
     pub fn for_app(&self, bundle: Option<&str>) -> Self {
@@ -335,6 +344,22 @@ mod tests {
         assert_eq!(mac["minimumSystemVersion"], "14.0");
         assert_eq!(mac["signingIdentity"], "-");
         assert_eq!(mac["entitlements"], "entitlements.plist");
+    }
+
+    #[test]
+    fn compatibility_paste_setter_only_touches_its_own_key() {
+        let mut cfg: Config =
+            serde_json::from_str(r#"{"shortcuts":["Fn"],"history":{"enabled":false}}"#).unwrap();
+        assert!(!cfg.compatibility_paste(), "off by default");
+        cfg.set_compatibility_paste(true);
+        assert!(cfg.compatibility_paste());
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["compatibility_paste"], true);
+        cfg.set_compatibility_paste(false);
+        assert!(!cfg.compatibility_paste());
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert!(saved.get("compatibility_paste").is_none());
+        assert_eq!(cfg.shortcuts, ["Fn"]);
     }
 
     #[test]

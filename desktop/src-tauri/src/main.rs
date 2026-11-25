@@ -117,6 +117,8 @@ fn main() {
             commands::prime_microphone,
             commands::download_recommended_model,
             commands::close_setup,
+            commands::compatibility_paste_state,
+            commands::compatibility_paste_set,
             commands::menu_state,
             commands::menu_choose_model,
             commands::menu_model_from_file,

@@ -126,6 +126,10 @@
           <label class="row"><input type="checkbox" id="md-inapp" /> Also ask inside Greta's window</label>
           <div class="msg" id="md-status" role="status"></div>
           <div id="md-apps"></div>
+          <h2>TEAMS COMPATIBILITY PASTE</h2>
+          <label class="row"><input type="checkbox" id="cp-enabled" /> Paste into Teams (experimental)</label>
+          <p class="small">Off by default. Used only for the new Microsoft Teams app, and only when Teams reports no focused text field. Greta then puts the transcript on the clipboard for a moment, sends one Cmd+V to Teams (no Enter, no retry), and restores your previous clipboard if nothing has replaced it. While the transcript is on the clipboard, clipboard managers and other apps can read it. Greta can't see which Teams field receives the text, so check it before you send. It is never used when secure input (a password field) is active. Other apps are unchanged.</p>
+          <div class="msg" id="cp-status" role="status"></div>
           <h2>APP</h2>
           <div class="row">
             <button class="btn" id="setup">Run setup</button>

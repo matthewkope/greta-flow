@@ -1,4 +1,4 @@
-# Experimental compatibility paste (opt-in, off by default)
+# Teams compatibility paste (experimental, opt-in, off by default)
 
 Some apps never report a focused element through Accessibility. Microsoft Teams
 (`com.microsoft.teams2`) returns "no value" for `AXFocusedUIElement` on every
@@ -7,11 +7,14 @@ destination there, and dictation falls back to recovery text. This experiment
 adds a third route for that one case: put the transcript on the clipboard and
 send a single Command-V to the captured app.
 
-This experiment is separate from the secure release and is not part of it.
-It is **not approved for everyday use or for real or sensitive clipboard
-contents**; see [Live trials](#live-trials-supervised-not-yet-run).
-It cannot make every text field work. It applies only to apps on a fixed list,
-and it cannot prove which field in that app receives the text.
+From 0.5.0 the release app includes this route, **off by default**. A user turns
+it on in SETTINGS > TEAMS COMPATIBILITY PASTE, which shows the privacy notice
+below. Nothing changes for anyone who leaves it off. While it is on, the
+transcript is briefly on the clipboard, where clipboard managers and other apps
+can read it, and Greta cannot see which Teams field receives the paste; the
+result is reported as "sent, unconfirmed". It cannot make every text field
+work: it applies only to apps on a fixed list (currently only the new Teams).
+The separate experiment build below remains for isolated testing.
 
 ## Isolated experiment build
 
@@ -78,17 +81,18 @@ step and a practice dictation. Close setup as soon as the model is ready:
 
 ## Turning it on and off
 
-`compatibility_paste` is off by default, and only the experiment build
-(`compatpaste-build`) honors it. Release builds and `test-build` builds ignore
-the key even when it is `true`: they never read the key-down foreground app
-for this route and never paste through the clipboard. In the experiment
-build, set `"compatibility_paste": true` in
-`~/.config/gretchen-flow-compatpaste/config.json` and restart the app. Only
-a literal `true` opts in; any other value leaves the route off. Every build
-keeps the key as an opaque, preserved setting, so no value of it makes a
-build discard the rest of the config (for example a disabled history). To
-opt out, set it to `false` or remove the key. The value is read once per
-recording, at key-down. There is no menu or settings control yet.
+`compatibility_paste` is off by default in every build. Turn it on with the
+SETTINGS > TEAMS COMPATIBILITY PASTE checkbox (or `"compatibility_paste": true`
+in that build's own `config.json`); unticking it removes the key. Only a
+literal `true` opts in; any other value leaves the route off. While it is off,
+no build reads the key-down foreground app for this route or pastes through
+the clipboard. Every build keeps the key as an opaque, preserved setting, so no
+value of it makes a build discard the rest of the config (for example a
+disabled history). The value is read once per recording, at key-down, so a
+change applies to the next dictation. The experiment build
+(`compatpaste-build`) differs only in its separate identity, storage and
+accelerator-only hotkeys; the release keeps its own config, history, models,
+Fn/Globe hotkey and onboarding.
 
 The route is used only for apps in `COMPATIBILITY_PASTE_APPS` in
 `desktop/src-tauri/src/inject.rs`: currently only `com.microsoft.teams2` (the

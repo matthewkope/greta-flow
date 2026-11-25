@@ -92,15 +92,14 @@ pub struct Compatibility {
 }
 
 impl Compatibility {
-    /// Options for a recording starting now. The `compatibility_paste` config
-    /// value takes effect only in the dedicated `compatpaste-build` experiment
-    /// build; every other build ignores it and reads no foreground state.
+    /// Options for a recording starting now. Off unless the user opted in with
+    /// the `compatibility_paste` setting; when off, no foreground state is read.
     pub fn at_key_down(compatibility_paste: bool) -> Self {
         Self::decide(compatibility_paste, foreground)
     }
 
     fn decide(compatibility_paste: bool, read: impl FnOnce() -> Option<Foreground>) -> Self {
-        if !(cfg!(feature = "compatpaste-build") && compatibility_paste) {
+        if !compatibility_paste {
             return Self::default();
         }
         Self {
@@ -1963,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_experiment_build_reads_key_down_and_enables_the_route() {
+    fn only_the_opt_in_reads_key_down_and_enables_the_route() {
         let backend = Fake::paste_ready();
         let reads = Cell::new(0);
         let read = || {
@@ -1974,29 +1973,23 @@ mod tests {
         assert!(!disabled.clipboard_paste && disabled.key_down.is_none());
         assert_eq!(reads.get(), 0);
 
+        // Without the opt-in the no-focus state is refused as before.
+        assert!(Destination::capture(&backend, disabled).is_err());
+        untouched(&backend);
+
+        // Every build (release included) honours an explicit opt-in.
         let enabled = Compatibility::decide(true, read);
-        #[cfg(feature = "compatpaste-build")]
-        {
-            assert_eq!(reads.get(), 1);
-            assert_eq!(
-                enabled.key_down,
-                Some(Foreground {
-                    pid: 42,
-                    app: teams()
-                })
-            );
-            let (target, pid) = Destination::capture(&backend, enabled).unwrap();
-            assert_eq!(pid, 42);
-            assert!(matches!(target, Destination::Paste { pid: 42, .. }));
-        }
-        #[cfg(not(feature = "compatpaste-build"))]
-        {
-            // Ordinary and test builds never read foreground state or paste.
-            assert_eq!(reads.get(), 0);
-            assert!(!enabled.clipboard_paste && enabled.key_down.is_none());
-            assert!(Destination::capture(&backend, enabled).is_err());
-            untouched(&backend);
-        }
+        assert_eq!(reads.get(), 1);
+        assert_eq!(
+            enabled.key_down,
+            Some(Foreground {
+                pid: 42,
+                app: teams()
+            })
+        );
+        let (target, pid) = Destination::capture(&backend, enabled).unwrap();
+        assert_eq!(pid, 42);
+        assert!(matches!(target, Destination::Paste { pid: 42, .. }));
     }
 
     #[test]

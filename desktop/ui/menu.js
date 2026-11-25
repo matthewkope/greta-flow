@@ -149,10 +149,25 @@ async function saveDetect() {
 document.getElementById("md-enabled").onchange = saveDetect;
 document.getElementById("md-inapp").onchange = saveDetect;
 
+async function renderCompat(promise) {
+  const box = document.getElementById("cp-enabled");
+  const status = document.getElementById("cp-status");
+  try {
+    box.checked = await promise;
+    status.textContent = box.checked ? "On. Applies from your next dictation." : "";
+  } catch (err) {
+    box.disabled = true;
+    status.textContent = GF.isMissing(err) ? "Not available in this version." : `Couldn't read this setting: ${err}`;
+  }
+}
+document.getElementById("cp-enabled").onchange = (e) =>
+  renderCompat(GF.call("compatibility_paste_set", { enabled: e.target.checked }));
+
 GF.views.settings = {
   async show() {
     renderShortcuts(await GF.call("menu_state"));
     renderDetect(await GF.call("meeting_detect_state"));
+    renderCompat(GF.call("compatibility_paste_state"));
   },
   async refresh() {
     renderDetect(await GF.call("meeting_detect_state"));
