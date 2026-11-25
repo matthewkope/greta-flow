@@ -298,25 +298,53 @@ pub(crate) const MAIN_WINDOW_SPEC: MainWindowSpec = MainWindowSpec {
     always_on_top: true,
 };
 
+/// What opening the main window should do, decided without a Tauri runtime.
+/// `ShowExisting` deliberately carries no size or position so a user's own
+/// resizing is never undone.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MainWindowPlan {
+    Create { spec: MainWindowSpec, url: String },
+    ShowExisting { emit_view: Option<String> },
+}
+
+pub(crate) fn main_window_plan(existing: bool, view: Option<&str>) -> MainWindowPlan {
+    if existing {
+        return MainWindowPlan::ShowExisting {
+            emit_view: view.map(str::to_string),
+        };
+    }
+    let url = match view {
+        Some(view) if view.bytes().all(|b| b.is_ascii_lowercase()) => {
+            format!("menu.html#{view}")
+        }
+        _ => "menu.html".to_string(),
+    };
+    MainWindowPlan::Create {
+        spec: MAIN_WINDOW_SPEC,
+        url,
+    }
+}
+
 pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
     use tauri::Emitter;
     activate_app();
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-        if let Some(view) = view {
-            let _ = window.emit("show-view", view);
+    let existing = app.get_webview_window("main");
+    let (spec, page) = match main_window_plan(existing.is_some(), view) {
+        MainWindowPlan::ShowExisting { emit_view } => {
+            if let Some(window) = existing {
+                let _ = window.show();
+                let _ = window.set_focus();
+                if let Some(view) = emit_view {
+                    let _ = window.emit("show-view", view);
+                }
+            }
+            return;
         }
-        return;
-    }
-    let page = match view {
-        Some(view) if view.bytes().all(|b| b.is_ascii_lowercase()) => format!("menu.html#{view}"),
-        _ => "menu.html".to_string(),
+        MainWindowPlan::Create { spec, url } => (spec, url),
     };
     // Native window with an overlay (transparent) title bar: keeps the dark
     // themed look while giving real traffic-light controls (close / minimize /
     // fullscreen) and native title-bar dragging.
-    let spec = MAIN_WINDOW_SPEC;
     let result = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(page.into()))
         .title("Greta Flow")
         .inner_size(spec.width, spec.height)
@@ -678,7 +706,46 @@ mod tests {
 
 #[cfg(test)]
 mod main_window_spec_tests {
-    use super::MAIN_WINDOW_SPEC;
+    use super::{main_window_plan, MainWindowPlan, MAIN_WINDOW_SPEC};
+
+    #[test]
+    fn new_window_is_created_at_650_square_floating_and_resizable() {
+        // Oracle: the captain's stated default (650 x 650, floating, resizable, min 420 x 520).
+        match main_window_plan(false, None) {
+            MainWindowPlan::Create { spec, url } => {
+                assert_eq!((spec.width, spec.height), (650.0, 650.0));
+                assert_eq!((spec.min_width, spec.min_height), (420.0, 520.0));
+                assert!(spec.always_on_top && spec.resizable);
+                assert_eq!(url, "menu.html");
+            }
+            other => panic!("expected Create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_window_url_carries_only_valid_view_names() {
+        let url = |v| match main_window_plan(false, Some(v)) {
+            MainWindowPlan::Create { url, .. } => url,
+            other => panic!("expected Create, got {other:?}"),
+        };
+        assert_eq!(url("history"), "menu.html#history");
+        assert_eq!(url("History"), "menu.html");
+        assert_eq!(url("a#b"), "menu.html");
+    }
+
+    #[test]
+    fn existing_window_is_shown_without_resizing() {
+        assert_eq!(
+            main_window_plan(true, None),
+            MainWindowPlan::ShowExisting { emit_view: None }
+        );
+        assert_eq!(
+            main_window_plan(true, Some("meetings")),
+            MainWindowPlan::ShowExisting {
+                emit_view: Some("meetings".to_string())
+            }
+        );
+    }
 
     #[test]
     fn main_window_defaults_match_measured_floating_size() {
