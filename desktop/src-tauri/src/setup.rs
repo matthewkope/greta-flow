@@ -762,6 +762,32 @@ mod main_window_spec_tests {
     }
 
     #[test]
+    fn history_meetings_and_models_follow_the_build_storage_identity() {
+        // Config/model separation itself is covered in config.rs; this adds the
+        // redesigned UI's history/stats and meeting stores.
+        use std::path::PathBuf;
+        let storage = crate::config::storage_name();
+        let data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(
+            crate::history::history_path(),
+            data.join(storage).join("history.jsonl")
+        );
+        assert_eq!(
+            crate::meeting::meetings_dir(),
+            data.join(storage).join("meetings")
+        );
+        assert!(crate::model::model_path("parakeet-tdt-0.6b-v2")
+            .starts_with(crate::config::models_dir()));
+        if cfg!(feature = "compatpaste-build") {
+            assert_eq!(storage, "gretchen-flow-compatpaste");
+            for shared in ["gretchen-flow", "gretchen-flow-test"] {
+                assert!(!crate::history::history_path().starts_with(data.join(shared)));
+                assert!(!crate::meeting::meetings_dir().starts_with(data.join(shared)));
+            }
+        }
+    }
+
+    #[test]
     fn main_window_minimum_fits_within_default() {
         let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
             panic!("a new main window is created when none exists");
