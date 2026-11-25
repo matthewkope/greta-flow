@@ -348,7 +348,10 @@ contents stays gated on a separate decision.
 
 The authorized attempt, and nothing more:
 
-1. Do nothing until MAIN coordinates the start.
+1. Do nothing until MAIN coordinates the start. Before the attempt, the
+   user confirms with MAIN that every other recorder app, including the
+   release and test Greta Flow builds, has been quit by the user. This
+   procedure never quits apps itself; if that cannot be confirmed, stop.
 2. Use the experiment build only, with `compatibility_paste` set to `true`
    in its own config and an ordinary accelerator hotkey (not Fn/Globe, so no
    Input Monitoring grant is needed). The accelerator must conflict with
@@ -363,16 +366,18 @@ The authorized attempt, and nothing more:
    check it. If ownership of the chord is uncertain in any way, stop before
    the attempt and report to MAIN.
 3. At the coordinated start, the user copies known, disposable text (for
-   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. Type the
-   marker into a new, empty plain-text document (TextEdit with Format > Make
-   Plain Text) and copy it from there, so the clipboard holds only plain
-   text; never copy it from a web page, chat or rich-text document, which can
-   add HTML, a source URL or other metadata. Always copy
-   it with the mouse (Edit > Copy or the context menu), never with Cmd+C or
-   another keyboard chord: any running build, including the experiment, may
-   own that chord or watch one of its modifiers and would start recording
-   instead of copying. If that cannot be done, stop before the trial and
-   report to MAIN.
+   example `DISPOSABLE-CLIPBOARD-1`) as the clipboard contents. Do not type
+   anything during preparation: the marker must already exist, prepared
+   beforehand, in a plain-text document (for example a TextEdit document in
+   Format > Make Plain Text) whose only contents are the marker. Select it
+   with the mouse and copy it with the mouse (Edit > Copy or the context
+   menu), never with Cmd+C or any other keyboard chord: a running build,
+   including the experiment, may own that chord or watch one of its
+   modifiers and would start recording instead of copying. Never copy it from
+   a web page, chat or rich-text document, which can add HTML, a source URL
+   or other metadata. If no such prepared plain-text marker is available, or
+   it cannot be copied this way, stop before the trial and report to MAIN; do
+   not create one by typing during the session.
 4. Focus an empty, unsent, current compose field in the new Teams client
    (`com.microsoft.teams2`) in a disposable chat, by clicking, not with
    Cmd+Tab or any other keyboard chord. Do not press Return.
