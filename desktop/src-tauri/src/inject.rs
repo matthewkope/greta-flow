@@ -831,6 +831,9 @@ mod tests {
         contents: String,
         /// Greta's item on the clipboard, backed by the production offer.
         offer: Option<Rc<Offer>>,
+        /// Transcript the provider already supplied for Greta's item; macOS
+        /// serves it to later readers without asking the provider again.
+        materialized: Option<String>,
         restorable: bool,
     }
 
@@ -919,6 +922,7 @@ mod tests {
             clip.change += 1;
             clip.contents = text.into();
             clip.offer = None;
+            clip.materialized = None;
         }
         fn now(&self) -> Instant {
             self.start + self.elapsed.get()
@@ -927,17 +931,26 @@ mod tests {
             self.elapsed
                 .set(self.elapsed.get() + Duration::from_secs_f64(seconds));
         }
-        /// The destination (or a clipboard utility) reads the clipboard now.
-        fn request(&self) -> Option<String> {
-            let offer = self.clip.borrow().offer.clone();
-            offer.and_then(|offer| offer.supply(self.now()))
+        /// Any reader (the destination or a clipboard utility) reads plain
+        /// text now. Greta's item asks the provider only on the first read;
+        /// otherwise the clipboard returns what it holds.
+        fn read(&self) -> Option<String> {
+            let mut clip = self.clip.borrow_mut();
+            let Some(offer) = clip.offer.clone() else {
+                return Some(clip.contents.clone());
+            };
+            if clip.materialized.is_none() {
+                clip.materialized = offer.supply(self.now());
+            }
+            clip.materialized.clone()
         }
         /// Fire the pending timer step at its scheduled time, if any.
         /// `Some(None)`: the step scheduled the grace step.
         fn run_cleanup(&self) -> Option<Option<Restore>> {
             let (lease, saved, stage) = self.take_cleanup()?;
+            // The request step fires at the offer's write-relative deadline.
             self.advance(match stage {
-                Stage::Offered => REQUEST_DEADLINE_SECONDS,
+                Stage::Offered => lease.1.remaining(self.now()).as_secs_f64(),
                 Stage::Requested => RESTORE_GRACE_SECONDS,
             });
             Some(cleanup(self, lease, saved, stage))
@@ -1030,6 +1043,7 @@ mod tests {
                 }
                 clip.change += 1;
                 clip.contents = String::new();
+                clip.materialized = None;
                 if !self.write_fails.get() {
                     clip.offer = Some(offer.clone());
                 }
@@ -1063,6 +1077,7 @@ mod tests {
             }
             clip.change += 1;
             clip.offer = None;
+            clip.materialized = None;
             clip.contents = saved.1;
             Restore::Restored
         }
@@ -1429,12 +1444,14 @@ mod tests {
             .insert(&backend, "Hi team\r\n\nsecond\tline\u{1b}\n")
             .unwrap();
         assert_eq!(*backend.posted.borrow(), [(42, 9)]);
-        assert_eq!(backend.request().as_deref(), Some("Hi team second line "));
-        // Request deadline: requested, so the restore waits for the grace step.
+        let transcript = Some("Hi team second line ".to_string());
+        assert_eq!(backend.read(), transcript);
+        // Request deadline: requested, so the restore waits for the grace
+        // step; meanwhile every reader still sees the supplied transcript.
         assert_eq!(backend.run_cleanup(), Some(None));
-        assert_eq!(backend.clip.borrow().contents, "");
+        assert_eq!(backend.read(), transcript);
         assert_eq!(backend.run_cleanup(), Some(Some(Restore::Restored)));
-        assert_eq!(backend.clip.borrow().contents, "user copy");
+        assert_eq!(backend.read().as_deref(), Some("user copy"));
         assert!(backend.typed.borrow().is_empty() && backend.writes.borrow().is_empty());
         assert!(backend.run_cleanup().is_none());
     }
@@ -1444,8 +1461,8 @@ mod tests {
         let backend = Fake::paste_ready();
         paste_target(&backend).insert(&backend, "text").unwrap();
         assert_eq!(backend.run_cleanup(), Some(Some(Restore::Unrequested)));
-        // The previous clipboard is not put back for a late read.
-        assert_eq!(backend.clip.borrow().contents, "");
+        // A late read gets neither the transcript nor the previous clipboard.
+        assert_eq!(backend.read(), None);
         assert!(backend.run_cleanup().is_none());
     }
 
@@ -1456,13 +1473,33 @@ mod tests {
         // The main run loop is busy: the read arrives after the deadline but
         // before the cleanup timer runs.
         backend.advance(REQUEST_DEADLINE_SECONDS + 0.1);
-        assert_eq!(backend.request(), None);
+        assert_eq!(backend.read(), None);
         let (lease, saved, stage) = backend.take_cleanup().unwrap();
         assert_eq!(
             cleanup(&backend, lease, saved, stage),
             Some(Restore::Unrequested)
         );
-        assert_eq!(backend.clip.borrow().contents, "");
+        assert_eq!(backend.read(), None);
+    }
+
+    #[test]
+    fn the_request_step_fires_at_the_write_relative_deadline() {
+        let backend = Fake::paste_ready();
+        let target = paste_target(&backend);
+        // Slow checks between the write and the chord.
+        backend.after_write.set(Some(|b| b.advance(0.8)));
+        target.insert(&backend, "text").unwrap();
+        assert_eq!(backend.read().as_deref(), Some("text"));
+        assert_eq!(backend.run_cleanup(), Some(None));
+        assert_eq!(
+            backend.elapsed.get(),
+            Duration::from_secs_f64(REQUEST_DEADLINE_SECONDS)
+        );
+        assert_eq!(backend.run_cleanup(), Some(Some(Restore::Restored)));
+        assert_eq!(
+            backend.elapsed.get(),
+            Duration::from_secs_f64(REQUEST_DEADLINE_SECONDS + RESTORE_GRACE_SECONDS)
+        );
     }
 
     #[test]
@@ -1471,7 +1508,7 @@ mod tests {
             let backend = Fake::paste_ready();
             paste_target(&backend).insert(&backend, "text").unwrap();
             if requested {
-                backend.request();
+                backend.read();
                 assert_eq!(backend.run_cleanup(), Some(None));
             }
             backend.user_copies("newer copy");
@@ -1481,7 +1518,7 @@ mod tests {
                 Restore::Unrequested
             };
             assert_eq!(backend.run_cleanup(), Some(Some(expected)));
-            assert_eq!(backend.clip.borrow().contents, "newer copy");
+            assert_eq!(backend.read().as_deref(), Some("newer copy"));
         }
     }
 
@@ -1565,13 +1602,13 @@ mod tests {
             assert!(target.insert(&backend, "text").is_err(), "case {index}");
             assert!(backend.posted.borrow().is_empty());
             assert!(backend.pending.borrow().is_none());
-            assert_eq!(backend.request(), None, "case {index}");
+
             let expected = if index == 6 {
                 "newer copy"
             } else {
                 "user copy"
             };
-            assert_eq!(backend.clip.borrow().contents, expected, "case {index}");
+            assert_eq!(backend.read().as_deref(), Some(expected), "case {index}");
         }
     }
 
@@ -1603,32 +1640,32 @@ mod tests {
         assert!(paste_target(&backend).insert(&backend, "second").is_err());
         assert_eq!(backend.posted.borrow().len(), 1);
         assert_eq!(backend.clip.borrow().change, change);
-        backend.request();
+        backend.read();
         assert_eq!(backend.run_cleanup(), Some(None));
         assert!(paste_target(&backend).insert(&backend, "second").is_err());
         assert_eq!(backend.run_cleanup(), Some(Some(Restore::Restored)));
         paste_target(&backend).insert(&backend, "second").unwrap();
         assert_eq!(backend.posted.borrow().len(), 2);
-        assert_eq!(backend.request().as_deref(), Some("second"));
+        assert_eq!(backend.read().as_deref(), Some("second"));
     }
 
     #[test]
     fn exit_settles_a_pending_paste_with_the_same_ownership_rules() {
         for (requested, copied, expected, contents) in [
-            (true, false, Restore::Restored, "user copy"),
-            (true, true, Restore::LeftUserCopy, "newer copy"),
-            (false, false, Restore::Unrequested, ""),
+            (true, false, Restore::Restored, Some("user copy")),
+            (true, true, Restore::LeftUserCopy, Some("newer copy")),
+            (false, false, Restore::Unrequested, None),
         ] {
             let backend = Fake::paste_ready();
             paste_target(&backend).insert(&backend, "text").unwrap();
             if requested {
-                backend.request();
+                backend.read();
             }
             if copied {
                 backend.user_copies("newer copy");
             }
             assert_eq!(settle_pending(&backend), Some(expected));
-            assert_eq!(backend.clip.borrow().contents, contents);
+            assert_eq!(backend.read().as_deref(), contents);
             assert!(backend.pending.borrow().is_none());
             assert_eq!(settle_pending(&backend), None);
         }

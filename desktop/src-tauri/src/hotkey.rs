@@ -155,11 +155,22 @@ pub(crate) fn remove_shortcut(app: &AppHandle, accel: &str) {
     }
 }
 
+/// The compatibility paste experiment build is accelerator-only: it never
+/// opens the global Fn/flagsChanged event tap, so it never asks for Input
+/// Monitoring. Release and test builds are unchanged.
+pub(crate) fn fn_listener_enabled() -> bool {
+    !cfg!(feature = "compatpaste-build")
+}
+
 /// Watch bare-modifier hotkeys (Fn/Globe, Ctrl, Cmd, Alt, Shift) globally —
 /// none of them can be registered shortcuts. A minimal CGEventTap on
 /// flagsChanged events only — no keyboard-layout lookups, so it's safe off
 /// the main thread. Always running; only acts on flags in `watched_flags`.
 pub(crate) fn spawn_fn_listener(app: AppHandle) {
+    if !fn_listener_enabled() {
+        log::info!("compatibility paste experiment: accelerator-only, no Fn event tap");
+        return;
+    }
     use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
     use core_graphics::event::{
         CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
@@ -233,5 +244,18 @@ pub(crate) fn on_shortcut(app: &AppHandle, state_event: ShortcutState) {
                 stop_and_transcribe(app);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_experiment_build_skips_the_fn_event_tap() {
+        // The experiment is accelerator-only; release and test builds keep
+        // the Fn listener (and its Input Monitoring use) unchanged.
+        #[cfg(feature = "compatpaste-build")]
+        assert!(!super::fn_listener_enabled());
+        #[cfg(not(feature = "compatpaste-build"))]
+        assert!(super::fn_listener_enabled());
     }
 }

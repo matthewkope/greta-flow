@@ -44,8 +44,11 @@ The `compatpaste-build` feature cannot be combined with `test-build`; the
 compiler rejects it. Release and test-build paths are unchanged.
 
 Because the bundle ID differs, macOS keeps separate permission grants for this
-app. With an ordinary accelerator (not Fn/Globe) it needs only Accessibility
-and Microphone; Input Monitoring is not needed. Grant them by hand when a live
+app. The experiment build is accelerator-only: it never starts the global
+Fn/flagsChanged event tap that release and test builds use for bare-modifier
+hotkeys, so it never asks for Input Monitoring, and an Fn/Globe or
+bare-modifier hotkey does nothing in it. With an ordinary accelerator it needs
+only Accessibility and Microphone. Grant them by hand when a live
 run is approved. The model cache starts empty, so the first launch does not
 download anything by itself: it opens the setup window, and the tester starts
 the experiment build's own model download there.
@@ -76,7 +79,8 @@ decision and testing.
   provider supplies it only to a *first request* made within 1.5 s of the
   write. Once supplied, macOS keeps that copy on the clipboard, and any later
   reader gets it without asking Greta, until cleanup replaces it: normally
-  about 2 seconds after the write, but later if Greta's main run loop is busy
+  2 seconds after the write (the 1.5 s request deadline, counted from the
+  write, plus a 0.5 s grace), but later if Greta's main run loop is busy
   and its timers run late (or until another copy, if Greta's restore is
   skipped because someone copied first). Any app or clipboard utility that reads the clipboard
   meanwhile can see it, and some may keep it in their history.
@@ -87,9 +91,12 @@ decision and testing.
 - The entry is local to this Mac, so it is not sent to Universal Clipboard or
   Handoff.
 - To restore what you had copied, Greta reads your current clipboard into
-  memory and keeps it there until cleanup. That snapshot, and the clipboard
-  cleanup diagnostics, are never logged or written to disk. The cleanup log
-  line records only whether the data was requested and how cleanup ended.
+  memory and keeps it there until cleanup. The snapshot's contents are never
+  logged or written to disk. Cleanup does write one diagnostic log line,
+  `compatibility_paste_cleanup`, with three fields and no clipboard or
+  transcript text: `data_requested` (whether a timely first request reached
+  the provider), `restore` (`Restored`, `LeftUserCopy`, `Unrequested` or
+  `WriteFailed`) and `previous_clipboard_restored`.
 - Normal transcript history still applies. With history enabled (the
   default), the transcript of a pasted or refused dictation is written to the
   build's `history.jsonl`, exactly as on the other routes.
@@ -176,6 +183,9 @@ below leaves the transcript in recovery:
      dropped; the log records `previous_clipboard_restored: false`. The
      clipboard holds Greta's empty entry until you copy something, and later
      pastes are refused until then.
+   - The request step fires at the request deadline, 1.5 s after the write
+     (not 1.5 s after the chord), so slow checks before the chord do not
+     extend the offer.
    - **Requested:** after a further 0.5 s grace, the transcript is withdrawn
      and the snapshot is restored, but only while Greta's lease still owns the
      clipboard. If anyone copied something in the meantime, that copy is left

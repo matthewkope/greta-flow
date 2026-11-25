@@ -244,6 +244,11 @@ impl Offer {
         now > self.deadline
     }
 
+    /// Time left until the request deadline, measured from the write.
+    pub(crate) fn remaining(&self, now: Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
+    }
+
     pub(crate) fn requested(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
     }
@@ -413,7 +418,11 @@ thread_local! {
 /// pending, and the timer takes its slot before scheduling the grace step.
 pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
     let delay = match stage {
-        Stage::Offered => REQUEST_DEADLINE_SECONDS,
+        Stage::Offered => lease
+            .provider
+            .ivars()
+            .remaining(Instant::now())
+            .as_secs_f64(),
         Stage::Requested => RESTORE_GRACE_SECONDS,
     };
     PENDING.with(|p| {
