@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 #[path = "../src/audio.rs"]
 mod audio;
+#[path = "../src/clipboard.rs"]
+mod clipboard;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/dictionary.rs"]

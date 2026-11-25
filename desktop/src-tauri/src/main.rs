@@ -9,6 +9,7 @@
 
 mod audio;
 mod bindings;
+mod clipboard;
 mod config;
 mod dictionary;
 mod engine;

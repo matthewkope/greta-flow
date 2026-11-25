@@ -54,8 +54,13 @@ pub(crate) fn start_recording(app: &AppHandle) {
         }
     }
     let capture_app = app.clone();
+    let compatibility = inject::Compatibility {
+        clipboard_paste: snapshot.compatibility_paste,
+    };
     std::thread::spawn(move || {
-        let target = inject::on_main_thread(&capture_app, inject::Target::capture).ok();
+        let target =
+            inject::on_main_thread(&capture_app, move || inject::Target::capture(compatibility))
+                .ok();
         let bundle = target
             .as_ref()
             .and_then(|t| {
@@ -208,6 +213,10 @@ pub(crate) fn deliver_result(
     let delivery = inject::on_main_thread(app, move || {
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
+        let route = sessions
+            .get(id)
+            .and_then(|job| job.target.as_ref())
+            .map(inject::Target::route);
         let result = sessions.deliver(id, text, |target, text| {
             target
                 .ok_or("No safe destination captured; use recovery text")?
@@ -218,9 +227,9 @@ pub(crate) fn deliver_result(
         } else {
             sessions.take_history(id)
         };
-        Ok((result, retained))
+        Ok((result, retained, route))
     });
-    let (result, retained) = match delivery {
+    let (result, retained, route) = match delivery {
         Ok(delivery) => delivery,
         Err(e) => {
             // Scheduling failed before delivery. Preserve the result through
@@ -233,11 +242,13 @@ pub(crate) fn deliver_result(
             } else {
                 sessions.take_history(id)
             };
-            (result, retained)
+            (result, retained, None)
         }
     };
+    // A compatibility paste has no insertion receipt: report it as sent only.
+    let pasted = route == Some(inject::Route::CompatibilityPaste);
     timing.stage("insertion", insertion);
-    if matches!(result, Ok(true)) {
+    if matches!(result, Ok(true)) && !pasted {
         timing.mark("release_to_inserted");
         timing.inserted();
     }
@@ -249,6 +260,7 @@ pub(crate) fn deliver_result(
         std::thread::spawn(move || refresh_menu(&handle));
     }
     match result {
+        Ok(true) if pasted => "compatibility_paste_sent_unconfirmed",
         Ok(true) => "inserted",
         Ok(false) => "cancelled_or_stale",
         Err(e) => {

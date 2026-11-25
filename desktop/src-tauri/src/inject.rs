@@ -1,7 +1,12 @@
 //! Target-bound Accessibility insertion, with capture-time keystroke fallback for
 //! focused elements without a usable text target. Never falls back after an AX
 //! failure or stale target. Keystrokes require the original foreground process and
-//! non-secure input; line breaks become spaces. Never sends Return or uses paste.
+//! non-secure input; line breaks become spaces. Never sends Return.
+//!
+//! An experimental, opt-in clipboard paste route (`compatibility_paste`) covers
+//! allowlisted apps that expose no focused element at all. It is chosen only at
+//! capture, never as a fallback after another route; see
+//! `docs/COMPATIBILITY_PASTE.md`.
 use core_foundation::base::{CFEqual, CFRelease, CFRetain, CFTypeRef, TCFType};
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::{CGEvent, CGEventFlags};
@@ -72,17 +77,56 @@ impl Object {
     }
 }
 
+/// Apps eligible for the experimental compatibility paste route. Widening this
+/// list is a separate, tested product decision.
+pub const COMPATIBILITY_PASTE_APPS: &[&str] = &["com.microsoft.teams2", "com.microsoft.teams"];
+
+/// Per-recording delivery options captured from configuration at key-down.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Compatibility {
+    pub clipboard_paste: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AppIdentity {
+    bundle: String,
+    launched: Option<u64>,
+}
+
 // A small seam keeps capture/delivery decisions testable without querying macOS
 // or sending events. Missing attributes differ from an AX timeout/permission error.
 trait Backend {
     type Native: Clone + std::fmt::Debug;
+    type Saved;
+    type Lease;
     fn frontmost_pid(&self) -> Option<i32>;
     fn own_pid(&self) -> i32;
     fn secure_input(&self) -> bool;
-    fn focus(&self) -> Result<Focus<Self::Native>, String>;
+    /// `Ok(None)` only when macOS reports no focused element (no value or
+    /// unsupported); permission, timeout, and invalid-element errors are `Err`.
+    fn focus_state(&self) -> Result<Option<Focus<Self::Native>>, String>;
+    fn focus(&self) -> Result<Focus<Self::Native>, String> {
+        self.focus_state()?.ok_or_else(|| {
+            "Accessibility attribute unavailable (AXFocusedUIElement, no value)".into()
+        })
+    }
     fn validate_native(&self, native: &Self::Native) -> Result<(), String>;
     fn write_native(&self, native: &Self::Native, text: &str) -> Result<(), String>;
     fn type_text(&self, pid: i32, text: &str) -> Result<(), String>;
+
+    // Compatibility paste primitives.
+    fn app_identity(&self, pid: i32) -> Option<AppIdentity>;
+    fn input_held(&self) -> bool;
+    fn paste_key(&self) -> Option<u16>;
+    fn snapshot_clipboard(&self) -> Result<Self::Saved, String>;
+    /// `Err` carries a lease when the clipboard changed but the write failed.
+    fn write_clipboard(&self, text: &str) -> Result<Self::Lease, Self::Lease>;
+    fn invalidate_clipboard(&self, lease: &Self::Lease) -> bool;
+    fn owns_clipboard(&self, lease: &Self::Lease) -> bool;
+    fn restore_clipboard(&self, saved: Self::Saved) -> Result<(), String>;
+    fn post_paste(&self, pid: i32, key: u16) -> Result<(), String>;
+    fn defer_cleanup(&self, lease: Self::Lease, saved: Self::Saved);
+    fn take_cleanup(&self) -> Option<(Self::Lease, Self::Saved)>;
 }
 
 struct Focus<N> {
@@ -95,12 +139,18 @@ struct Focus<N> {
 enum Destination<N> {
     Accessibility(N),
     Keystrokes(i32),
+    Paste { pid: i32, app: AppIdentity },
 }
 
 impl<N: Clone + std::fmt::Debug> Destination<N> {
-    fn capture(backend: &impl Backend<Native = N>) -> Result<(Self, i32), String> {
+    fn capture(
+        backend: &impl Backend<Native = N>,
+        compatibility: Compatibility,
+    ) -> Result<(Self, i32), String> {
         let frontmost = backend.frontmost_pid();
-        let focus = backend.focus()?;
+        let Some(focus) = backend.focus_state()? else {
+            return Self::capture_paste(backend, compatibility, frontmost);
+        };
         let pid = focus.pid;
         if pid <= 0 || pid == backend.own_pid() {
             return Err("No external destination; use recovery text".into());
@@ -123,10 +173,39 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         Ok((destination, pid))
     }
 
+    /// Only reached when macOS reports no focused element at all. Without the
+    /// opt-in and an allowlisted foreground app this fails exactly as before.
+    fn capture_paste(
+        backend: &impl Backend<Native = N>,
+        compatibility: Compatibility,
+        frontmost: Option<i32>,
+    ) -> Result<(Self, i32), String> {
+        let missing = "Accessibility attribute unavailable (AXFocusedUIElement, no value)";
+        if !compatibility.clipboard_paste {
+            return Err(missing.into());
+        }
+        let pid = external_frontmost(backend)?;
+        if frontmost != Some(pid) {
+            return Err("Destination changed during capture".into());
+        }
+        let app = backend
+            .app_identity(pid)
+            .filter(|app| COMPATIBILITY_PASTE_APPS.contains(&app.bundle.as_str()))
+            .ok_or(missing)?;
+        if backend.secure_input() {
+            return Err("Secure input is active; transcript retained for recovery".into());
+        }
+        if external_frontmost(backend)? != pid {
+            return Err("Destination changed during capture".into());
+        }
+        Ok((Self::Paste { pid, app }, pid))
+    }
+
     fn validate(&self, backend: &impl Backend<Native = N>) -> Result<(), String> {
         match self {
             Self::Accessibility(native) => backend.validate_native(native),
             Self::Keystrokes(pid) => validate_keystrokes(backend, *pid),
+            Self::Paste { pid, app } => validate_paste(backend, *pid, app),
         }
     }
 
@@ -138,8 +217,121 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         match self {
             Self::Accessibility(native) => backend.write_native(native, text),
             Self::Keystrokes(pid) => backend.type_text(*pid, &flatten_newlines(text)),
+            Self::Paste { pid, app } => paste(backend, *pid, app, &flatten_newlines(text)),
         }
     }
+
+    fn route(&self) -> Route {
+        match self {
+            Self::Accessibility(_) => Route::Accessibility,
+            Self::Keystrokes(_) => Route::Keystrokes,
+            Self::Paste { .. } => Route::CompatibilityPaste,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Accessibility,
+    Keystrokes,
+    CompatibilityPaste,
+}
+
+/// Same app instance still frontmost, secure input off, and any focused element
+/// that has appeared belongs to that app and is not a password field. The route
+/// never switches at delivery and no app is ever activated.
+fn validate_paste(backend: &impl Backend, pid: i32, app: &AppIdentity) -> Result<(), String> {
+    let changed = || "Destination changed; transcript retained for recovery".to_string();
+    if external_frontmost(backend)? != pid || backend.app_identity(pid).as_ref() != Some(app) {
+        return Err(changed());
+    }
+    if backend.secure_input() {
+        return Err("Secure input is active; transcript retained for recovery".into());
+    }
+    if let Some(focus) = backend.focus_state()? {
+        if focus.pid != pid || focus.secure {
+            return Err(
+                "Destination unavailable or secure; transcript retained for recovery".into(),
+            );
+        }
+    }
+    // AX queries can block; recheck the foreground process and secure input.
+    if external_frontmost(backend)? != pid {
+        return Err(changed());
+    }
+    if backend.secure_input() {
+        return Err("Secure input is active; transcript retained for recovery".into());
+    }
+    Ok(())
+}
+
+/// One Cmd+V attempt. Returns `Ok` once the chord is posted: macOS gives no
+/// receipt, so success means "sent", never "inserted". Every refusal before the
+/// chord leaves the clipboard as it was (restored only while still owned).
+fn paste<B: Backend>(backend: &B, pid: i32, app: &AppIdentity, text: &str) -> Result<(), String> {
+    let held = "Keys are held; release them and use recovery text";
+    let key = backend
+        .paste_key()
+        .ok_or("Keyboard layout has no Command-V key; use recovery text")?;
+    if backend.input_held() {
+        return Err(held.into());
+    }
+    // A previous paste's pending restore must finish before this snapshot, or
+    // the snapshot would capture (and later restore) that earlier transcript.
+    if let Some((lease, saved)) = backend.take_cleanup() {
+        finish_paste(backend, lease, saved);
+    }
+    let saved = backend.snapshot_clipboard()?;
+    let lease = match backend.write_clipboard(text) {
+        Ok(lease) => lease,
+        Err(lease) => {
+            finish_paste(backend, lease, saved);
+            return Err("Clipboard write failed; transcript retained for recovery".into());
+        }
+    };
+    // Revalidate after the clipboard work; an intervening copy also aborts so
+    // the chord can never paste someone else's clipboard contents.
+    let ready = validate_paste(backend, pid, app).and_then(|()| {
+        if backend.input_held() {
+            Err(held.into())
+        } else if !backend.owns_clipboard(&lease) {
+            Err("Clipboard changed before paste; transcript retained for recovery".into())
+        } else {
+            Ok(())
+        }
+    });
+    if let Err(e) = ready.and_then(|()| backend.post_paste(pid, key)) {
+        finish_paste(backend, lease, saved);
+        return Err(e);
+    }
+    backend.defer_cleanup(lease, saved);
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Restore {
+    Restored,
+    LeftUserCopy,
+    Failed,
+}
+
+/// Stop offering the transcript, then restore the snapshot only while Greta's
+/// write still owns the clipboard. An intervening copy is never overwritten.
+fn finish_paste<B: Backend>(backend: &B, lease: B::Lease, saved: B::Saved) -> Restore {
+    let requested = backend.invalidate_clipboard(&lease);
+    let restore = if !backend.owns_clipboard(&lease) {
+        Restore::LeftUserCopy
+    } else if backend.restore_clipboard(saved).is_ok() {
+        Restore::Restored
+    } else {
+        Restore::Failed
+    };
+    // Diagnostic only: a clipboard utility can also request the data.
+    log::info!(
+        "compatibility_paste_cleanup {}",
+        serde_json::json!({"data_requested": requested, "restore": format!("{restore:?}")})
+    );
+    restore
 }
 
 fn external_frontmost(backend: &impl Backend) -> Result<i32, String> {
@@ -212,10 +404,13 @@ pub struct Target {
     pub pid: i32,
 }
 impl Target {
-    pub fn capture() -> Result<Self, String> {
+    pub fn capture(compatibility: Compatibility) -> Result<Self, String> {
         require_main_thread()?;
-        let (destination, pid) = Destination::capture(&Mac)?;
+        let (destination, pid) = Destination::capture(&Mac, compatibility)?;
         Ok(Self { destination, pid })
+    }
+    pub fn route(&self) -> Route {
+        self.destination.route()
     }
     pub fn validate(&self) -> Result<(), String> {
         require_main_thread()?;
@@ -282,6 +477,8 @@ impl NativeTarget {
 struct Mac;
 impl Backend for Mac {
     type Native = NativeTarget;
+    type Saved = crate::clipboard::Saved;
+    type Lease = crate::clipboard::Lease;
 
     fn frontmost_pid(&self) -> Option<i32> {
         // Query live process state even during a delivery task: AppKit's
@@ -298,12 +495,14 @@ impl Backend for Mac {
     fn secure_input(&self) -> bool {
         unsafe { IsSecureEventInputEnabled() != 0 }
     }
-    fn focus(&self) -> Result<Focus<NativeTarget>, String> {
+    fn focus_state(&self) -> Result<Option<Focus<NativeTarget>>, String> {
         let system = Object(unsafe { AXUIElementCreateSystemWide() });
         unsafe {
             AXUIElementSetMessagingTimeout(system.0, 0.2);
         }
-        let element = system.get("AXFocusedUIElement")?;
+        let Some(element) = system.optional("AXFocusedUIElement")? else {
+            return Ok(None);
+        };
         unsafe {
             AXUIElementSetMessagingTimeout(element.0, 0.2);
         }
@@ -331,11 +530,11 @@ impl Backend for Mac {
         } else {
             None
         };
-        Ok(Focus {
+        Ok(Some(Focus {
             pid,
             secure,
             native,
-        })
+        }))
     }
     fn validate_native(&self, native: &NativeTarget) -> Result<(), String> {
         native.validate()
@@ -358,6 +557,42 @@ impl Backend for Mac {
             event.post_to_pid(pid);
         }
         Ok(())
+    }
+    fn app_identity(&self, pid: i32) -> Option<AppIdentity> {
+        crate::clipboard::app_identity(pid)
+            .map(|(bundle, launched)| AppIdentity { bundle, launched })
+    }
+    fn input_held(&self) -> bool {
+        crate::clipboard::input_held()
+    }
+    fn paste_key(&self) -> Option<u16> {
+        crate::clipboard::paste_key()
+    }
+    fn snapshot_clipboard(&self) -> Result<Self::Saved, String> {
+        crate::clipboard::snapshot()
+    }
+    fn write_clipboard(&self, text: &str) -> Result<Self::Lease, Self::Lease> {
+        crate::clipboard::write(text)
+    }
+    fn invalidate_clipboard(&self, lease: &Self::Lease) -> bool {
+        crate::clipboard::invalidate(lease)
+    }
+    fn owns_clipboard(&self, lease: &Self::Lease) -> bool {
+        crate::clipboard::owns(lease)
+    }
+    fn restore_clipboard(&self, saved: Self::Saved) -> Result<(), String> {
+        crate::clipboard::restore(saved)
+    }
+    fn post_paste(&self, pid: i32, key: u16) -> Result<(), String> {
+        crate::clipboard::post_paste(pid, key)
+    }
+    fn defer_cleanup(&self, lease: Self::Lease, saved: Self::Saved) {
+        crate::clipboard::defer(lease, saved, |lease, saved| {
+            finish_paste(&Mac, lease, saved);
+        });
+    }
+    fn take_cleanup(&self) -> Option<(Self::Lease, Self::Saved)> {
+        crate::clipboard::take_deferred()
     }
 }
 
@@ -413,13 +648,33 @@ pub(crate) fn on_main_thread<T: Send + 'static>(
 
 pub fn type_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
     let text = text.to_owned();
-    on_main_thread(app, move || Target::capture()?.insert(&text))
+    on_main_thread(app, move || {
+        Target::capture(Compatibility::default())?.insert(&text)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    const OFF: Compatibility = Compatibility {
+        clipboard_paste: false,
+    };
+    const ON: Compatibility = Compatibility {
+        clipboard_paste: true,
+    };
+
+    /// In-memory clipboard: `change` is the pasteboard change count, `owner`
+    /// the change count of Greta's write (if it still holds the clipboard).
+    #[derive(Default)]
+    struct Clip {
+        change: u64,
+        contents: String,
+        offered: Option<String>,
+        requested: bool,
+        restorable: bool,
+    }
 
     struct Fake {
         frontmost: Cell<Option<i32>>,
@@ -432,6 +687,25 @@ mod tests {
         write_error: Cell<bool>,
         writes: RefCell<Vec<String>>,
         typed: RefCell<Vec<String>>,
+        focus_absent: Cell<bool>,
+        identity: RefCell<Option<AppIdentity>>,
+        held: Cell<bool>,
+        key: Cell<Option<u16>>,
+        clip: RefCell<Clip>,
+        write_fails: Cell<bool>,
+        post_fails: Cell<bool>,
+        restore_fails: Cell<bool>,
+        posted: RefCell<Vec<(i32, u16, Option<String>)>>,
+        pending: RefCell<Option<(u64, String)>>,
+        /// Runs after the clipboard write, standing in for state that changes
+        /// while the clipboard is prepared (app switch, held key, copy, ...).
+        after_write: Cell<Option<fn(&Fake)>>,
+    }
+    fn teams() -> AppIdentity {
+        AppIdentity {
+            bundle: "com.microsoft.teams2".into(),
+            launched: Some(1),
+        }
     }
     impl Default for Fake {
         fn default() -> Self {
@@ -446,11 +720,53 @@ mod tests {
                 write_error: Cell::new(false),
                 writes: RefCell::default(),
                 typed: RefCell::default(),
+                focus_absent: Cell::new(false),
+                identity: RefCell::new(Some(teams())),
+                held: Cell::new(false),
+                key: Cell::new(Some(9)),
+                clip: RefCell::new(Clip {
+                    change: 1,
+                    contents: "user copy".into(),
+                    restorable: true,
+                    ..Default::default()
+                }),
+                write_fails: Cell::new(false),
+                post_fails: Cell::new(false),
+                restore_fails: Cell::new(false),
+                posted: RefCell::default(),
+                pending: RefCell::default(),
+                after_write: Cell::new(None),
             }
+        }
+    }
+    impl Fake {
+        fn paste_ready() -> Self {
+            let backend = Self::default();
+            backend.focus_absent.set(true);
+            backend
+        }
+        /// Another process copies something.
+        fn user_copies(&self, text: &str) {
+            let mut clip = self.clip.borrow_mut();
+            clip.change += 1;
+            clip.contents = text.into();
+            clip.offered = None;
+        }
+        /// The destination (or a clipboard utility) reads the offered text.
+        fn request(&self) -> Option<String> {
+            let mut clip = self.clip.borrow_mut();
+            clip.requested = true;
+            clip.offered.take()
+        }
+        fn run_cleanup(&self) -> Option<Restore> {
+            self.take_cleanup()
+                .map(|(lease, saved)| finish_paste(self, lease, saved))
         }
     }
     impl Backend for Fake {
         type Native = u8;
+        type Saved = String;
+        type Lease = u64;
         fn frontmost_pid(&self) -> Option<i32> {
             self.frontmost.get()
         }
@@ -460,15 +776,18 @@ mod tests {
         fn secure_input(&self) -> bool {
             self.secure_input.get()
         }
-        fn focus(&self) -> Result<Focus<u8>, String> {
+        fn focus_state(&self) -> Result<Option<Focus<u8>>, String> {
             if self.focus_error.get() {
                 return Err("AX unavailable".into());
             }
-            Ok(Focus {
+            if self.focus_absent.get() {
+                return Ok(None);
+            }
+            Ok(Some(Focus {
                 pid: self.focus_pid.get(),
                 secure: self.secure.get(),
                 native: self.native.get(),
-            })
+            }))
         }
         fn validate_native(&self, _: &u8) -> Result<(), String> {
             if self.stale.get() {
@@ -493,6 +812,79 @@ mod tests {
                 Ok(())
             }
         }
+        fn app_identity(&self, pid: i32) -> Option<AppIdentity> {
+            (Some(pid) == self.frontmost.get())
+                .then(|| self.identity.borrow().clone())
+                .flatten()
+        }
+        fn input_held(&self) -> bool {
+            self.held.get()
+        }
+        fn paste_key(&self) -> Option<u16> {
+            self.key.get()
+        }
+        fn snapshot_clipboard(&self) -> Result<String, String> {
+            let clip = self.clip.borrow();
+            if clip.restorable {
+                Ok(clip.contents.clone())
+            } else {
+                Err("not restorable".into())
+            }
+        }
+        fn write_clipboard(&self, text: &str) -> Result<u64, u64> {
+            let lease = {
+                let mut clip = self.clip.borrow_mut();
+                clip.change += 1;
+                clip.contents = String::new();
+                clip.requested = false;
+                if !self.write_fails.get() {
+                    clip.offered = Some(text.into());
+                }
+                clip.change
+            };
+            if let Some(hook) = self.after_write.get() {
+                hook(self);
+            }
+            if self.write_fails.get() {
+                Err(lease)
+            } else {
+                Ok(lease)
+            }
+        }
+        fn invalidate_clipboard(&self, lease: &u64) -> bool {
+            let mut clip = self.clip.borrow_mut();
+            if clip.change == *lease {
+                clip.offered = None;
+            }
+            clip.requested
+        }
+        fn owns_clipboard(&self, lease: &u64) -> bool {
+            self.clip.borrow().change == *lease
+        }
+        fn restore_clipboard(&self, saved: String) -> Result<(), String> {
+            let mut clip = self.clip.borrow_mut();
+            clip.change += 1;
+            clip.offered = None;
+            if self.restore_fails.get() {
+                return Err("restore failed".into());
+            }
+            clip.contents = saved;
+            Ok(())
+        }
+        fn post_paste(&self, pid: i32, key: u16) -> Result<(), String> {
+            if self.post_fails.get() {
+                return Err("cannot create event".into());
+            }
+            let offered = self.clip.borrow().offered.clone();
+            self.posted.borrow_mut().push((pid, key, offered));
+            Ok(())
+        }
+        fn defer_cleanup(&self, lease: u64, saved: String) {
+            assert!(self.pending.replace(Some((lease, saved))).is_none());
+        }
+        fn take_cleanup(&self) -> Option<(u64, String)> {
+            self.pending.take()
+        }
     }
 
     #[test]
@@ -502,7 +894,7 @@ mod tests {
         // An AX element may belong to an app's helper process. The native path
         // continues using its captured element/pid/selection validation.
         backend.frontmost.set(Some(100));
-        let (target, pid) = Destination::capture(&backend).unwrap();
+        let (target, pid) = Destination::capture(&backend, OFF).unwrap();
         assert_eq!(pid, 42);
         assert!(matches!(target, Destination::Accessibility(1)));
         target.insert(&backend, "a\nb").unwrap();
@@ -515,7 +907,7 @@ mod tests {
         for stale in [false, true] {
             let backend = Fake::default();
             backend.native.set(Some(1));
-            let (target, _) = Destination::capture(&backend).unwrap();
+            let (target, _) = Destination::capture(&backend, OFF).unwrap();
             backend.native.set(None);
             backend.stale.set(stale);
             backend.write_error.set(true);
@@ -528,7 +920,7 @@ mod tests {
     #[test]
     fn unsupported_focus_uses_captured_pid_and_flattened_text() {
         let backend = Fake::default();
-        let (target, pid) = Destination::capture(&backend).unwrap();
+        let (target, pid) = Destination::capture(&backend, OFF).unwrap();
         assert_eq!(pid, 42);
         assert!(matches!(target, Destination::Keystrokes(42)));
         target
@@ -555,7 +947,7 @@ mod tests {
                 _ => backend.focus_pid.set(0),
             }
             assert!(
-                Destination::capture(&backend).is_err(),
+                Destination::capture(&backend, OFF).is_err(),
                 "condition {condition}"
             );
         }
@@ -566,14 +958,14 @@ mod tests {
         let backend = Fake::default();
         backend.native.set(Some(1));
         backend.secure.set(true);
-        assert!(Destination::capture(&backend).is_err());
+        assert!(Destination::capture(&backend, OFF).is_err());
     }
 
     #[test]
     fn delivery_rechecks_foreground_and_both_secure_input_guards() {
         for condition in 0..7 {
             let backend = Fake::default();
-            let (target, _) = Destination::capture(&backend).unwrap();
+            let (target, _) = Destination::capture(&backend, OFF).unwrap();
             match condition {
                 0 => backend.frontmost.set(None),
                 1 => backend.frontmost.set(Some(43)),
@@ -595,7 +987,7 @@ mod tests {
     #[test]
     fn fallback_does_not_switch_to_a_new_native_target_at_delivery() {
         let backend = Fake::default();
-        let (target, _) = Destination::capture(&backend).unwrap();
+        let (target, _) = Destination::capture(&backend, OFF).unwrap();
         backend.native.set(Some(1));
         target.insert(&backend, "a\nb").unwrap();
         assert_eq!(*backend.typed.borrow(), ["a b"]);
@@ -632,7 +1024,7 @@ mod tests {
     #[test]
     fn failed_typing_retains_original_transcript_and_is_not_replayed() {
         let backend = Fake::default();
-        let (target, _) = Destination::capture(&backend).unwrap();
+        let (target, _) = Destination::capture(&backend, OFF).unwrap();
         backend.write_error.set(true);
         let mut sessions = crate::session::Sessions::default();
         let id = sessions.begin();
@@ -651,7 +1043,7 @@ mod tests {
     #[test]
     fn cancelled_and_superseded_sessions_never_type() {
         let backend = Fake::default();
-        let (target, _) = Destination::capture(&backend).unwrap();
+        let (target, _) = Destination::capture(&backend, OFF).unwrap();
         let mut sessions = crate::session::Sessions::default();
         let cancelled = sessions.begin();
         sessions.cancel();
@@ -666,5 +1058,253 @@ mod tests {
                 .insert(&backend, text))
             .unwrap());
         assert!(backend.typed.borrow().is_empty());
+    }
+
+    fn paste_target(backend: &Fake) -> Destination<u8> {
+        let (target, pid) = Destination::capture(backend, ON).unwrap();
+        assert_eq!(pid, 42);
+        assert!(matches!(target, Destination::Paste { pid: 42, .. }));
+        assert_eq!(target.route(), Route::CompatibilityPaste);
+        target
+    }
+
+    fn untouched(backend: &Fake) {
+        assert_eq!(backend.clip.borrow().change, 1);
+        assert_eq!(backend.clip.borrow().contents, "user copy");
+        assert!(backend.posted.borrow().is_empty());
+        assert!(backend.pending.borrow().is_none());
+    }
+
+    #[test]
+    fn missing_focus_fails_closed_unless_opted_in_for_an_allowlisted_app() {
+        for case in 0..4 {
+            let backend = Fake::paste_ready();
+            let compatibility = match case {
+                0 => OFF,
+                1 => {
+                    *backend.identity.borrow_mut() = Some(AppIdentity {
+                        bundle: "com.apple.TextEdit".into(),
+                        launched: Some(1),
+                    });
+                    ON
+                }
+                2 => {
+                    *backend.identity.borrow_mut() = None;
+                    ON
+                }
+                _ => {
+                    // AX permission/timeout errors never select the paste route.
+                    backend.focus_error.set(true);
+                    ON
+                }
+            };
+            assert!(
+                Destination::capture(&backend, compatibility).is_err(),
+                "case {case}"
+            );
+            untouched(&backend);
+        }
+        let backend = Fake::paste_ready();
+        for bundle in COMPATIBILITY_PASTE_APPS {
+            backend.identity.borrow_mut().as_mut().unwrap().bundle = (*bundle).into();
+            paste_target(&backend);
+        }
+    }
+
+    #[test]
+    fn paste_capture_requires_external_foreground_without_secure_input() {
+        for case in 0..3 {
+            let backend = Fake::paste_ready();
+            match case {
+                0 => backend.frontmost.set(None),
+                1 => backend.frontmost.set(Some(7)),
+                _ => backend.secure_input.set(true),
+            }
+            assert!(Destination::capture(&backend, ON).is_err(), "case {case}");
+        }
+    }
+
+    #[test]
+    fn opting_in_leaves_focused_routes_unchanged() {
+        let backend = Fake::default();
+        assert!(matches!(
+            Destination::capture(&backend, ON).unwrap().0,
+            Destination::Keystrokes(42)
+        ));
+        backend.native.set(Some(1));
+        assert!(matches!(
+            Destination::capture(&backend, ON).unwrap().0,
+            Destination::Accessibility(1)
+        ));
+        backend.secure.set(true);
+        assert!(Destination::capture(&backend, ON).is_err());
+        assert!(backend.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn paste_sends_one_chord_of_flattened_text_then_restores() {
+        let backend = Fake::paste_ready();
+        let target = paste_target(&backend);
+        target
+            .insert(&backend, "Hi team\r\n\nsecond\tline\u{1b}\n")
+            .unwrap();
+        assert_eq!(
+            *backend.posted.borrow(),
+            [(42, 9, Some("Hi team second line ".to_string()))]
+        );
+        // The provider supplies once (macOS then serves its cached copy).
+        assert_eq!(backend.request().as_deref(), Some("Hi team second line "));
+        assert_eq!(backend.request(), None);
+        assert_eq!(backend.run_cleanup(), Some(Restore::Restored));
+        assert_eq!(backend.clip.borrow().contents, "user copy");
+        assert!(backend.typed.borrow().is_empty() && backend.writes.borrow().is_empty());
+        assert!(backend.run_cleanup().is_none());
+    }
+
+    #[test]
+    fn late_read_after_cleanup_receives_no_transcript() {
+        let backend = Fake::paste_ready();
+        paste_target(&backend).insert(&backend, "text").unwrap();
+        assert_eq!(backend.run_cleanup(), Some(Restore::Restored));
+        assert_eq!(backend.request(), None);
+        assert_eq!(backend.clip.borrow().contents, "user copy");
+    }
+
+    #[test]
+    fn intervening_copy_is_never_overwritten() {
+        let backend = Fake::paste_ready();
+        paste_target(&backend).insert(&backend, "text").unwrap();
+        backend.user_copies("newer copy");
+        assert_eq!(backend.run_cleanup(), Some(Restore::LeftUserCopy));
+        assert_eq!(backend.clip.borrow().contents, "newer copy");
+    }
+
+    #[test]
+    fn delivery_refusals_happen_before_any_clipboard_change() {
+        for case in 0..11 {
+            let backend = Fake::paste_ready();
+            let target = paste_target(&backend);
+            match case {
+                0 => backend.frontmost.set(Some(43)),
+                1 => backend.frontmost.set(None),
+                2 => backend.frontmost.set(Some(7)),
+                // Relaunched app reusing the pid.
+                3 => backend.identity.borrow_mut().as_mut().unwrap().launched = Some(2),
+                4 => backend.secure_input.set(true),
+                5 => {
+                    backend.focus_absent.set(false);
+                    backend.secure.set(true);
+                }
+                6 => {
+                    backend.focus_absent.set(false);
+                    backend.focus_pid.set(43);
+                }
+                7 => backend.focus_error.set(true),
+                8 => backend.held.set(true),
+                9 => backend.key.set(None),
+                _ => backend.clip.borrow_mut().restorable = false,
+            }
+            assert!(target.insert(&backend, "text").is_err(), "case {case}");
+            untouched(&backend);
+        }
+    }
+
+    #[test]
+    fn changes_while_preparing_the_clipboard_abort_and_restore() {
+        let cases: [fn(&Fake); 6] = [
+            |b| b.frontmost.set(Some(43)),
+            |b| b.held.set(true),
+            |b| b.secure_input.set(true),
+            |b| b.focus_error.set(true),
+            |b| b.identity.borrow_mut().as_mut().unwrap().launched = Some(2),
+            |b| b.user_copies("newer copy"),
+        ];
+        for (index, change) in cases.into_iter().enumerate() {
+            let backend = Fake::paste_ready();
+            let target = paste_target(&backend);
+            backend.after_write.set(Some(change));
+            assert!(target.insert(&backend, "text").is_err(), "case {index}");
+            assert!(backend.posted.borrow().is_empty());
+            assert!(backend.pending.borrow().is_none());
+            assert!(backend.clip.borrow().offered.is_none());
+            let expected = if index == 5 {
+                "newer copy"
+            } else {
+                "user copy"
+            };
+            assert_eq!(backend.clip.borrow().contents, expected, "case {index}");
+        }
+    }
+
+    #[test]
+    fn write_or_event_failure_restores_without_posting() {
+        for post in [false, true] {
+            let backend = Fake::paste_ready();
+            let target = paste_target(&backend);
+            backend.write_fails.set(!post);
+            backend.post_fails.set(post);
+            assert!(target.insert(&backend, "text").is_err());
+            assert!(backend.posted.borrow().is_empty());
+            assert!(backend.pending.borrow().is_none());
+            assert_eq!(backend.clip.borrow().contents, "user copy");
+        }
+        let backend = Fake::paste_ready();
+        paste_target(&backend).insert(&backend, "text").unwrap();
+        backend.restore_fails.set(true);
+        assert_eq!(backend.run_cleanup(), Some(Restore::Failed));
+    }
+
+    #[test]
+    fn pending_restore_finishes_before_the_next_snapshot() {
+        let backend = Fake::paste_ready();
+        paste_target(&backend).insert(&backend, "first").unwrap();
+        paste_target(&backend).insert(&backend, "second").unwrap();
+        assert_eq!(backend.posted.borrow().len(), 2);
+        assert_eq!(backend.posted.borrow()[1].2.as_deref(), Some("second"));
+        assert_eq!(backend.run_cleanup(), Some(Restore::Restored));
+        // The second snapshot saw the restored user copy, never "first".
+        assert_eq!(backend.clip.borrow().contents, "user copy");
+    }
+
+    #[test]
+    fn paste_route_never_switches_to_a_native_target_at_delivery() {
+        let backend = Fake::paste_ready();
+        let target = paste_target(&backend);
+        backend.focus_absent.set(false);
+        backend.native.set(Some(1));
+        target.insert(&backend, "a\nb").unwrap();
+        assert_eq!(backend.posted.borrow().len(), 1);
+        assert!(backend.writes.borrow().is_empty() && backend.typed.borrow().is_empty());
+    }
+
+    #[test]
+    fn paste_is_attempted_once_and_cancelled_or_stale_sessions_never_paste() {
+        let backend = Fake::paste_ready();
+        let target = paste_target(&backend);
+        let mut sessions = crate::session::Sessions::default();
+        let cancelled = sessions.begin();
+        sessions.cancel();
+        assert!(!sessions
+            .deliver(cancelled, "x".into(), |_, text| target
+                .insert(&backend, text))
+            .unwrap());
+        let stale = sessions.begin();
+        sessions.begin();
+        assert!(!sessions
+            .deliver(stale, "x".into(), |_, text| target.insert(&backend, text))
+            .unwrap());
+        untouched(&backend);
+
+        backend.post_fails.set(true);
+        let id = sessions.begin();
+        assert!(sessions
+            .deliver(id, "a\nb".into(), |_, text| target.insert(&backend, text))
+            .is_err());
+        assert_eq!(sessions.recovery().as_deref(), Some("a\nb"));
+        backend.post_fails.set(false);
+        assert!(sessions
+            .deliver(id, "a\nb".into(), |_, _| panic!("must not retry"))
+            .is_err());
+        assert!(backend.posted.borrow().is_empty());
     }
 }

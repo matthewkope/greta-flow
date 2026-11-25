@@ -50,6 +50,10 @@ pub struct Config {
     pub spoken_shortcuts: Vec<crate::dictionary::SpokenShortcut>,
     pub history: crate::history::Policy,
     pub streaming: bool,
+    /// Experimental, off by default: when an allowlisted app (initially
+    /// Microsoft Teams) exposes no focused element, deliver with one guarded
+    /// clipboard Cmd+V. See `docs/COMPATIBILITY_PASTE.md`; set false to opt out.
+    pub compatibility_paste: bool,
     pub profile: crate::profile::Profile,
     pub profiles: std::collections::BTreeMap<String, crate::profile::Profile>,
     pub active_profile: Option<String>,
@@ -86,6 +90,7 @@ impl Default for Config {
             spoken_shortcuts: Vec::new(),
             history: Default::default(),
             streaming: false,
+            compatibility_paste: false,
             profile: Default::default(),
             profiles: Default::default(),
             active_profile: None,
@@ -197,5 +202,21 @@ mod tests {
         assert_eq!(copy.profile.mode, crate::profile::Mode::Literal);
         assert_eq!(copy.vocabulary, snapshot.vocabulary);
         assert!(!copy.streaming);
+    }
+    #[test]
+    fn compatibility_paste_is_opt_in_and_round_trips() {
+        assert!(!Config::default().compatibility_paste);
+        assert!(
+            !serde_json::from_str::<Config>("{}")
+                .unwrap()
+                .compatibility_paste
+        );
+        let cfg: Config = serde_json::from_str(r#"{"compatibility_paste":true}"#).unwrap();
+        assert!(
+            cfg.for_app(Some("com.microsoft.teams2"))
+                .compatibility_paste
+        );
+        let copy: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(copy.compatibility_paste);
     }
 }
