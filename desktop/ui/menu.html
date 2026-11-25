@@ -64,6 +64,7 @@
         <!-- MEETINGS: explicit start/stop, timestamped transcript -->
         <section class="view" id="view-meetings" hidden>
           <h1>MEETINGS</h1>
+          <div class="card" id="meeting-prompt" hidden></div>
           <div id="meeting-root"></div>
         </section>
 
@@ -91,6 +92,7 @@
             <button class="btn" id="model-cycle">Next model</button>
             <button class="btn" id="model-pick">Add file…</button>
           </div>
+          <p class="small">Menu bar full? The menu-bar icon may be hidden behind the notch; use Next model here.</p>
           <div class="row">
             <input class="field" id="model-path" placeholder="/path/to/ggml-model.bin" aria-label="Model file path" />
             <button class="btn" id="model-add">Add path</button>
@@ -118,6 +120,12 @@
           <h2>PUSH-TO-TALK KEYS</h2>
           <div id="hotkeys"></div>
           <div class="item" id="hotkey-record"><span class="bullet">+</span><span class="label">add shortcut…</span></div>
+          <h2>MEETING PROMPT</h2>
+          <label class="row"><input type="checkbox" id="md-enabled" /> Ask to take notes when a meeting app uses the microphone</label>
+          <p class="small">Checks only whether Zoom, Teams, Webex, FaceTime or Slack is running and has the mic-in-use flag set. No audio, window titles or URLs are read, and nothing records until you press Start.</p>
+          <label class="row"><input type="checkbox" id="md-inapp" /> Also ask inside Greta's window</label>
+          <div class="msg" id="md-status" role="status"></div>
+          <div id="md-apps"></div>
           <h2>APP</h2>
           <div class="row">
             <button class="btn" id="setup">Run setup</button>

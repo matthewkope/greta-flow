@@ -20,6 +20,7 @@ whisper-rs = { version = "0.14", features = ["metal"] }
 enigo = "0.5"
 core-graphics = { version = "0.24", features = ["elcapitan"] }
 core-foundation = "0.10"
+coreaudio-sys = { version = "=0.2.18", default-features = false, features = ["core_audio"] }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"

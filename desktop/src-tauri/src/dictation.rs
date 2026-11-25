@@ -55,7 +55,13 @@ pub(crate) fn start_recording(app: &AppHandle) {
     }
     let capture_app = app.clone();
     std::thread::spawn(move || {
-        let target = inject::on_main_thread(&capture_app, inject::Target::capture).ok();
+        let target = match inject::on_main_thread(&capture_app, inject::Target::capture) {
+            Ok(target) => Some(target),
+            Err(error) => {
+                log::warn!("dictation destination capture failed: {error}");
+                None
+            }
+        };
         let bundle = target
             .as_ref()
             .and_then(|t| {
@@ -73,6 +79,7 @@ pub(crate) fn start_recording(app: &AppHandle) {
         let _ = context_tx.send(context);
         let _ = config_tx.send(cfg);
     });
+    log::debug!("dictation recording start queued");
     set_tray_state(app, TrayState::Recording);
 }
 
@@ -92,6 +99,7 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
         sessions.resolve_capture(id, release);
         (id, recording)
     };
+    log::debug!("dictation release accepted; microphone stop queued");
     set_tray_state(app, TrayState::Transcribing);
     let app = app.clone();
     std::thread::spawn(move || {
@@ -110,6 +118,7 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
         let recording = match recording.recv_timeout(std::time::Duration::from_secs(5)) {
             Ok(recording) => recording,
             Err(e) => {
+                timing.emit("capture_stop_failed");
                 log::error!("microphone stop failed: {e}");
                 return;
             }
@@ -119,6 +128,7 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
         let prep_start = std::time::Instant::now();
         let seconds = recording.samples.len() as f32 / recording.sample_rate as f32;
         if seconds < 0.3 {
+            timing.emit("capture_too_short");
             return;
         }
         let audio_ms = recording.samples.len() as u64 * 1000 / u64::from(recording.sample_rate);
@@ -189,7 +199,10 @@ pub(crate) fn stop_and_transcribe(app: &AppHandle) {
                 let outcome = deliver_result(&app, id, text, &mut timing);
                 timing.emit(outcome);
             }
-            Ok(_) => log::info!("no speech detected"),
+            Ok(_) => {
+                timing.emit("no_speech");
+                log::info!("no speech detected");
+            }
             Err(e) => {
                 timing.emit("recognition_failed");
                 log::error!("transcription failed: {e}");

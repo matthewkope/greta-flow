@@ -1,9 +1,13 @@
 # Insertion fallback (PR #14)
 
 A recording captures one delivery route before release. A focused `AXTextField`
-or `AXTextArea` with an `AXSelectedTextRange` keeps the native `AXSelectedText`
-route, including element, process, selection, and setter checks. An unwritable
-setter, stale target, or uncertain write never triggers typing as a second route.
+or `AXTextArea` with an `AXSelectedTextRange` and a writable `AXSelectedText`
+setter keeps the native route, including element, process, selection, and setter
+checks. When the selection is readable but the setter is explicitly unsupported
+or not writable at capture, the route is guarded typing: retain the element and
+selection checks as well as the foreground/secure-input checks below. Capability
+query errors fail closed. Losing a previously writable setter, a stale target,
+or an uncertain write never triggers typing as a second route.
 
 If the focused element instead has no usable text target, capture records the
 frontmost external application's process ID. Herdr (`dev.herdr.app`) reporting
@@ -30,7 +34,9 @@ session lock. The delivery task acquires that lock on the main thread, preservin
 cancel, stale-result, and one-attempt rules without waiting on the main thread
 while holding the lock. Existing Recent insertion also uses this dispatch.
 
-The fallback binds an app, not a window, terminal pane, or caret within that app.
+The fallback for elements without a readable native selection binds an app, not
+a window, terminal pane, or caret within that app. Guarded typing for a native
+selection additionally checks the captured element and caret before delivery.
 It cannot atomically freeze focus or secure-input state between a check and event
 consumption. macOS provides no consumption acknowledgement. An interrupted or
 partially accepted typing attempt is therefore uncertain and must not be replayed

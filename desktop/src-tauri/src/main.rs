@@ -19,6 +19,7 @@ mod lists;
 mod locks;
 mod maintenance;
 mod meeting;
+mod meeting_detect;
 mod meeting_notes;
 mod metrics;
 mod model;
@@ -153,6 +154,10 @@ fn main() {
             meeting_cmds::summary_model_set_path,
             meeting_cmds::summary_model_download,
             meeting_cmds::summary_model_download_state,
+            meeting_detect::meeting_detect_state,
+            meeting_detect::meeting_detect_set,
+            meeting_detect::meeting_detect_never,
+            meeting_detect::meeting_prompt_dismiss,
             history_cmds::history_retention,
             history_cmds::history_set_keep_all,
             history_cmds::history_query,
@@ -181,7 +186,13 @@ fn main() {
             history_items: Mutex::new(Vec::new()),
             meeting: meeting::Controller::default(),
         })
-        .setup(move |app| setup::initialize(app, startup_plan))
+        .setup(move |app| {
+            use locks::MutexExt;
+            use tauri::Manager;
+            let prompt = app.state::<AppState>().cfg.lock_recover().meeting_prompt.clone();
+            meeting_detect::spawn(app.handle(), prompt);
+            setup::initialize(app, startup_plan)
+        })
         .build(tauri::generate_context!());
     let app = match app {
         Ok(app) => app,

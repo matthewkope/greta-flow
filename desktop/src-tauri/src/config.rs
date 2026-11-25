@@ -66,6 +66,9 @@ pub struct Config {
     /// downloads or chooses one.
     #[serde(default)]
     pub summary_model: Option<String>,
+    /// Opt-in notification when an allowlisted meeting app uses the mic.
+    #[serde(default)]
+    pub meeting_prompt: crate::meeting_detect::PromptConfig,
     /// Keep unknown keys (e.g. the Python app's settings) intact on save.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -97,6 +100,7 @@ impl Default for Config {
             icon_theme: "dark".into(),
             asr_models: Vec::new(),
             summary_model: None,
+            meeting_prompt: Default::default(),
             extra: serde_json::Map::new(),
         }
     }

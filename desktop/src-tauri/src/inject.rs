@@ -1,5 +1,5 @@
 //! Target-bound Accessibility insertion, with capture-time keystroke fallback for
-//! focused elements without a usable text target. Never falls back after an AX
+//! focused elements without a writable text target. Never falls back after an AX
 //! failure or stale target. Keystrokes require the original foreground process and
 //! non-secure input; line breaks become spaces. Never sends Return or uses paste.
 use core_foundation::base::{CFEqual, CFRelease, CFRetain, CFTypeRef, TCFType};
@@ -25,6 +25,7 @@ type AX = *const c_void;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateSystemWide() -> AX;
+    fn AXUIElementCreateApplication(pid: i32) -> AX;
     fn AXUIElementCopyAttributeValue(e: AX, key: CFStringRef, out: *mut CFTypeRef) -> i32;
     fn AXUIElementSetAttributeValue(e: AX, key: CFStringRef, value: CFTypeRef) -> i32;
     fn AXUIElementIsAttributeSettable(e: AX, key: CFStringRef, out: *mut u8) -> i32;
@@ -80,6 +81,7 @@ trait Backend {
     fn own_pid(&self) -> i32;
     fn secure_input(&self) -> bool;
     fn focus(&self) -> Result<Focus<Self::Native>, String>;
+    fn native_writable(&self, native: &Self::Native) -> Result<bool, String>;
     fn validate_native(&self, native: &Self::Native) -> Result<(), String>;
     fn write_native(&self, native: &Self::Native, text: &str) -> Result<(), String>;
     fn type_text(&self, pid: i32, text: &str) -> Result<(), String>;
@@ -95,6 +97,9 @@ struct Focus<N> {
 enum Destination<N> {
     Accessibility(N),
     Keystrokes(i32),
+    // A readable AX selection is still useful as a guard when its setter is
+    // unsupported. Do not weaken it to the process-only fallback.
+    GuardedKeystrokes(N, i32),
 }
 
 impl<N: Clone + std::fmt::Debug> Destination<N> {
@@ -108,16 +113,25 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         if focus.secure {
             return Err("Focus an editable, non-password text field".into());
         }
-        let destination = match focus.native {
-            Some(native) => Self::Accessibility(native),
-            None => {
+        let native = focus.native;
+        let writable = native
+            .as_ref()
+            .map(|native| backend.native_writable(native))
+            .transpose()?
+            .unwrap_or(false);
+        let destination = match native {
+            Some(native) if writable => Self::Accessibility(native),
+            native => {
                 if frontmost != Some(pid) || external_frontmost(backend)? != pid {
                     return Err("Destination changed during capture".into());
                 }
                 if backend.secure_input() {
                     return Err("Secure input is active; transcript retained for recovery".into());
                 }
-                Self::Keystrokes(pid)
+                match native {
+                    Some(native) => Self::GuardedKeystrokes(native, pid),
+                    None => Self::Keystrokes(pid),
+                }
             }
         };
         Ok((destination, pid))
@@ -127,6 +141,10 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         match self {
             Self::Accessibility(native) => backend.validate_native(native),
             Self::Keystrokes(pid) => validate_keystrokes(backend, *pid),
+            Self::GuardedKeystrokes(native, pid) => {
+                backend.validate_native(native)?;
+                validate_keystrokes(backend, *pid)
+            }
         }
     }
 
@@ -137,7 +155,9 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
         self.validate(backend)?;
         match self {
             Self::Accessibility(native) => backend.write_native(native, text),
-            Self::Keystrokes(pid) => backend.type_text(*pid, &flatten_newlines(text)),
+            Self::Keystrokes(pid) | Self::GuardedKeystrokes(_, pid) => {
+                backend.type_text(*pid, &flatten_newlines(text))
+            }
         }
     }
 }
@@ -303,7 +323,18 @@ impl Backend for Mac {
         unsafe {
             AXUIElementSetMessagingTimeout(system.0, 0.2);
         }
-        let element = system.get("AXFocusedUIElement")?;
+        let element = focused_element(
+            || system.optional("AXFocusedUIElement"),
+            || self.frontmost_pid(),
+            self.own_pid(),
+            |pid| {
+                let app = Object(unsafe { AXUIElementCreateApplication(pid) });
+                unsafe {
+                    AXUIElementSetMessagingTimeout(app.0, 0.2);
+                }
+                app.optional("AXFocusedUIElement")
+            },
+        )?;
         unsafe {
             AXUIElementSetMessagingTimeout(element.0, 0.2);
         }
@@ -337,6 +368,23 @@ impl Backend for Mac {
             native,
         })
     }
+    fn native_writable(&self, native: &NativeTarget) -> Result<bool, String> {
+        let mut writable = 0;
+        let status = unsafe {
+            AXUIElementIsAttributeSettable(
+                native.element.0,
+                CFString::new("AXSelectedText").as_concrete_TypeRef(),
+                &mut writable,
+            )
+        };
+        match status {
+            0 => Ok(writable != 0),
+            -25205 => Ok(false), // kAXErrorAttributeUnsupported
+            _ => Err(format!(
+                "Cannot query native insertion capability ({status})"
+            )),
+        }
+    }
     fn validate_native(&self, native: &NativeTarget) -> Result<(), String> {
         native.validate()
     }
@@ -359,6 +407,29 @@ impl Backend for Mac {
         }
         Ok(())
     }
+}
+
+/// Some apps (e.g. Electron/Chromium hosts) report no system-wide focused element
+/// while answering the same query on their application element. Only that
+/// no-value/unsupported case falls back, only to the live external foreground
+/// process, and only if it is still foreground afterwards. Errors fail closed.
+fn focused_element<E>(
+    system: impl FnOnce() -> Result<Option<E>, String>,
+    frontmost: impl Fn() -> Option<i32>,
+    own_pid: i32,
+    app: impl FnOnce(i32) -> Result<Option<E>, String>,
+) -> Result<E, String> {
+    if let Some(element) = system()? {
+        return Ok(element);
+    }
+    let pid = frontmost()
+        .filter(|&pid| pid > 0 && pid != own_pid)
+        .ok_or("No focused destination; use recovery text")?;
+    let element = app(pid)?.ok_or("No focused destination; use recovery text")?;
+    if frontmost() != Some(pid) {
+        return Err("Destination changed during capture".into());
+    }
+    Ok(element)
 }
 
 fn equals(value: &Object, text: &str) -> bool {
@@ -430,6 +501,8 @@ mod tests {
         focus_error: Cell<bool>,
         stale: Cell<bool>,
         write_error: Cell<bool>,
+        writable: Cell<bool>,
+        capability_error: Cell<bool>,
         writes: RefCell<Vec<String>>,
         typed: RefCell<Vec<String>>,
     }
@@ -444,6 +517,8 @@ mod tests {
                 focus_error: Cell::new(false),
                 stale: Cell::new(false),
                 write_error: Cell::new(false),
+                writable: Cell::new(true),
+                capability_error: Cell::new(false),
                 writes: RefCell::default(),
                 typed: RefCell::default(),
             }
@@ -470,6 +545,13 @@ mod tests {
                 native: self.native.get(),
             })
         }
+        fn native_writable(&self, _: &u8) -> Result<bool, String> {
+            if self.capability_error.get() {
+                Err("AX capability query timed out".into())
+            } else {
+                Ok(self.writable.get())
+            }
+        }
         fn validate_native(&self, _: &u8) -> Result<(), String> {
             if self.stale.get() {
                 Err("stale".into())
@@ -479,7 +561,9 @@ mod tests {
         }
         fn write_native(&self, _: &u8, text: &str) -> Result<(), String> {
             self.writes.borrow_mut().push(text.into());
-            if self.write_error.get() {
+            if !self.writable.get() {
+                Err("setter unsupported".into())
+            } else if self.write_error.get() {
                 Err("uncertain write".into())
             } else {
                 Ok(())
@@ -493,6 +577,61 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn readable_selection_without_setter_uses_typing_without_attempting_ax_write() {
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.writable.set(false);
+        let (target, _) = Destination::capture(&backend).unwrap();
+        target.insert(&backend, "hello\nworld").unwrap();
+        assert_eq!(*backend.typed.borrow(), ["hello world"]);
+        assert!(backend.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn unsupported_setter_keeps_selection_foreground_and_secure_guards() {
+        for condition in 0..7 {
+            let backend = Fake::default();
+            backend.native.set(Some(1));
+            backend.writable.set(false);
+            let (target, _) = Destination::capture(&backend).unwrap();
+            match condition {
+                0 => backend.stale.set(true), // other field or moved caret in same app
+                1 => backend.frontmost.set(Some(43)),
+                2 => backend.secure.set(true),
+                3 => backend.secure_input.set(true),
+                4 => backend.focus_error.set(true),
+                5 => backend.focus_pid.set(43),
+                _ => backend.frontmost.set(None),
+            }
+            assert!(
+                target.insert(&backend, "text").is_err(),
+                "condition {condition}"
+            );
+            assert!(backend.writes.borrow().is_empty());
+            assert!(backend.typed.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn losing_native_setter_after_capture_never_switches_routes() {
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        let (target, _) = Destination::capture(&backend).unwrap();
+        backend.writable.set(false);
+        assert!(target.insert(&backend, "text").is_err());
+        assert!(backend.typed.borrow().is_empty());
+    }
+
+    #[test]
+    fn native_capability_query_failure_does_not_authorize_typing() {
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.capability_error.set(true);
+        assert!(Destination::capture(&backend).is_err());
+        assert!(backend.typed.borrow().is_empty());
     }
 
     #[test]
@@ -558,6 +697,69 @@ mod tests {
                 Destination::capture(&backend).is_err(),
                 "condition {condition}"
             );
+        }
+    }
+
+    // Reproduces the logged failure: system-wide AXFocusedUIElement has no value
+    // (-25212) while the foreground app element still reports its focused field.
+    #[test]
+    fn missing_system_focus_uses_live_foreground_application_focus() {
+        let queried = Cell::new(None);
+        let element = focused_element(
+            || Ok(None),
+            || Some(42),
+            7,
+            |pid| {
+                queried.set(Some(pid));
+                Ok(Some("field"))
+            },
+        );
+        assert_eq!(element, Ok("field"));
+        assert_eq!(queried.get(), Some(42));
+    }
+
+    #[test]
+    fn system_focus_is_used_without_application_query() {
+        let element = focused_element(
+            || Ok(Some("system")),
+            || Some(42),
+            7,
+            |_| -> Result<Option<&str>, String> { panic!("app query") },
+        );
+        assert_eq!(element, Ok("system"));
+    }
+
+    #[test]
+    fn application_focus_fallback_fails_closed() {
+        for condition in 0..7 {
+            let calls = Cell::new(0);
+            let frontmost = || {
+                calls.set(calls.get() + 1);
+                match (condition, calls.get()) {
+                    (0, _) => None,
+                    (1, _) => Some(7),  // our own process
+                    (2, _) => Some(0),  // invalid pid
+                    (3, 2) => Some(43), // foreground changed during query
+                    _ => Some(42),
+                }
+            };
+            let element = focused_element(
+                || {
+                    if condition == 4 {
+                        Err("AX timeout".to_string())
+                    } else {
+                        Ok(None)
+                    }
+                },
+                frontmost,
+                7,
+                |pid| match condition {
+                    5 => Ok(None), // absent focus in both paths
+                    6 => Err(format!("AX permission denied ({pid})")),
+                    _ => Ok(Some("field")),
+                },
+            );
+            assert!(element.is_err(), "condition {condition}");
         }
     }
 

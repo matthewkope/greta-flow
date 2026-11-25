@@ -1449,6 +1449,7 @@ dependencies = [
  "bytemuck",
  "core-foundation",
  "core-graphics 0.24.0",
+ "coreaudio-sys",
  "cpal",
  "dirs",
  "enigo",

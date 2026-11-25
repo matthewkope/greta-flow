@@ -122,9 +122,40 @@ function renderShortcuts(s) {
   add.querySelector(".label").textContent = s.can_add_shortcut ? "add shortcut…" : "max 3 shortcuts";
 }
 
+const MD_STATUS = { off: "Off.", active: "Watching for meeting apps.", unavailable: "Unavailable: needs macOS 14.2 or later." };
+const MD_PERMISSION = {
+  unknown: "", "not-determined": "Notifications: waiting for your answer.", denied: "Notifications: turned off in System Settings.",
+  allowed: "Notifications: allowed.", unsupported: "Notifications: not available in this build.",
+};
+function renderDetect(d) {
+  document.getElementById("md-enabled").checked = d.enabled;
+  document.getElementById("md-inapp").checked = d.in_app_prompt;
+  document.getElementById("md-status").textContent = `${MD_STATUS[d.status] || ""} ${d.enabled ? MD_PERMISSION[d.permission] || "" : ""}`.trim();
+  const apps = document.getElementById("md-apps");
+  apps.hidden = !d.enabled;
+  apps.replaceChildren(...d.apps.map((a) => {
+    const box = GF.el("input", { type: "checkbox" });
+    box.checked = a.never_ask;
+    box.onchange = async () => renderDetect(await GF.call("meeting_detect_never", { bundle: a.bundle, never: box.checked }));
+    return GF.el("label", { class: "row" }, box, GF.el("span", { text: `Never ask for ${a.name}` }));
+  }));
+}
+async function saveDetect() {
+  renderDetect(await GF.call("meeting_detect_set", {
+    enabled: document.getElementById("md-enabled").checked,
+    inAppPrompt: document.getElementById("md-inapp").checked,
+  }));
+}
+document.getElementById("md-enabled").onchange = saveDetect;
+document.getElementById("md-inapp").onchange = saveDetect;
+
 GF.views.settings = {
   async show() {
     renderShortcuts(await GF.call("menu_state"));
+    renderDetect(await GF.call("meeting_detect_state"));
+  },
+  async refresh() {
+    renderDetect(await GF.call("meeting_detect_state"));
   },
 };
 
