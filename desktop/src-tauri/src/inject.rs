@@ -234,7 +234,28 @@ enum Destination<N> {
     // A readable AX selection is still useful as a guard when its setter is
     // unsupported. Do not weaken it to the process-only fallback.
     GuardedKeystrokes(N, i32),
-    Paste { pid: i32, app: AppIdentity },
+    Paste {
+        pid: i32,
+        app: AppIdentity,
+    },
+    /// Greta's own onboarding practice box. Delivered as an in-app event: never
+    /// an AX write, keystroke or paste into Greta itself.
+    Internal(Internal),
+}
+
+/// An in-app destination owned by Greta (only the setup practice step). The
+/// sink decides whether it is still the armed, focused destination.
+pub trait InternalSink: Send + Sync {
+    fn validate(&self) -> Result<(), String>;
+    fn deliver(&self, text: &str) -> Result<(), String>;
+}
+
+#[derive(Clone)]
+pub struct Internal(std::sync::Arc<dyn InternalSink>);
+impl std::fmt::Debug for Internal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Internal")
+    }
 }
 
 impl<N: Clone + std::fmt::Debug> Destination<N> {
@@ -266,6 +287,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
             Self::GuardedKeystrokes(..) => "guarded_keystrokes",
             Self::Keystrokes(_) => "process_keystrokes",
             Self::Paste { .. } => "compatibility_paste",
+            Self::Internal(_) => "setup_practice",
         }
     }
 
@@ -361,6 +383,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
                 validate_keystrokes(backend, *pid)
             }
             Self::Paste { pid, app } => validate_paste(backend, *pid, app),
+            Self::Internal(sink) => sink.0.validate(),
         }
     }
 
@@ -375,6 +398,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
                 backend.type_text(*pid, &flatten_newlines(text))
             }
             Self::Paste { pid, app } => paste(backend, *pid, app, &flatten_newlines(text)),
+            Self::Internal(sink) => sink.0.deliver(text),
         }
     }
 }
@@ -643,6 +667,21 @@ impl Target {
     /// Route metadata recorded at capture; content-free.
     pub fn diagnostics(&self) -> RouteDiagnostics {
         self.diagnostics.clone()
+    }
+    /// Greta's own onboarding practice box, chosen by the caller instead of an
+    /// external capture. No Accessibility, keystroke or clipboard work happens.
+    pub fn internal(sink: std::sync::Arc<dyn InternalSink>) -> Self {
+        let destination = Destination::Internal(Internal(sink));
+        let diagnostics = RouteDiagnostics {
+            route: Some(destination.route()),
+            writable: "not_queried",
+            ..Default::default()
+        };
+        Self {
+            destination,
+            pid: Mac.own_pid(),
+            diagnostics,
+        }
     }
     /// The compatibility paste route has no insertion receipt.
     pub fn sends_unconfirmed(&self) -> bool {
@@ -1732,6 +1771,68 @@ mod tests {
             let formatted = diag.to_json().to_string();
             assert!(!formatted.contains("4711") && !formatted.contains("secret"));
         }
+    }
+
+    /// Stand-in for the setup practice sink: records deliveries, and can be
+    /// made stale (step left / re-armed / window unfocused).
+    #[derive(Default)]
+    struct Practice {
+        stale: std::sync::atomic::AtomicBool,
+        delivered: std::sync::Mutex<Vec<String>>,
+    }
+    impl InternalSink for Practice {
+        fn validate(&self) -> Result<(), String> {
+            if self.stale.load(std::sync::atomic::Ordering::SeqCst) {
+                Err("Setup practice step changed".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn deliver(&self, text: &str) -> Result<(), String> {
+            self.delivered.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn practice_destination_delivers_in_app_only_and_never_touches_ax_keys_or_clipboard() {
+        let sink = std::sync::Arc::new(Practice::default());
+        let target = Destination::<u8>::Internal(Internal(sink.clone()));
+        assert_eq!(target.route(), "setup_practice");
+        let backend = Fake::default();
+        target.insert(&backend, "line one\nline two").unwrap();
+        assert_eq!(*sink.delivered.lock().unwrap(), ["line one\nline two"]);
+        assert!(backend.writes.borrow().is_empty() && backend.typed.borrow().is_empty());
+        untouched(&backend);
+
+        sink.stale.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(target.insert(&backend, "late").is_err());
+        assert_eq!(sink.delivered.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn practice_sessions_obey_cancel_and_stale_rules() {
+        let sink = std::sync::Arc::new(Practice::default());
+        let target = Destination::<u8>::Internal(Internal(sink.clone()));
+        let backend = Fake::default();
+        let mut sessions = crate::session::Sessions::default();
+        let cancelled = sessions.begin();
+        sessions.cancel();
+        assert!(!sessions
+            .deliver(cancelled, "a".into(), |_, text| target
+                .insert(&backend, text))
+            .unwrap());
+        let stale = sessions.begin();
+        sessions.begin();
+        assert!(!sessions
+            .deliver(stale, "b".into(), |_, text| target.insert(&backend, text))
+            .unwrap());
+        assert!(sink.delivered.lock().unwrap().is_empty());
+        let current = sessions.begin();
+        assert!(sessions
+            .deliver(current, "c".into(), |_, text| target.insert(&backend, text))
+            .unwrap());
+        assert_eq!(*sink.delivered.lock().unwrap(), ["c"]);
     }
 
     #[test]

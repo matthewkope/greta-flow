@@ -43,6 +43,7 @@ mod dictation;
 mod dictionary_commands;
 mod hotkey;
 mod meeting_cmds;
+mod practice;
 mod setup;
 mod setup_status;
 mod tray;
@@ -108,6 +109,7 @@ fn main() {
             setup_status::setup_saved_step,
             setup_status::setup_save_step,
             setup_status::setup_relaunch,
+            practice::setup_practice_armed,
             commands::apply_custom_hotkey,
             commands::cancel_custom_hotkey,
             commands::open_models_page,

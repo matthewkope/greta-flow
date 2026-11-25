@@ -63,8 +63,14 @@ pub(crate) fn start_recording(app: &AppHandle) {
     }
     let capture_app = app.clone();
     std::thread::spawn(move || {
+        let practice_app = capture_app.clone();
         let target = match inject::on_main_thread(&capture_app, move || {
-            inject::Target::capture(compatibility)
+            // The onboarding practice step is checked first and never queries
+            // Accessibility; everything else uses the external capture.
+            match crate::practice::capture(&practice_app) {
+                Some(practice) => Ok(practice),
+                None => inject::Target::capture(compatibility),
+            }
         }) {
             Ok(target) => Some(target),
             Err(error) => {
