@@ -277,6 +277,27 @@ pub(crate) fn open_main_window(app: &AppHandle) {
 
 /// Open (or focus) the main window, optionally on one section ("history",
 /// "dictionary", …). Unknown names fall back to HOME in the window itself.
+/// Creation-time defaults for the main window. Applied only when the window
+/// is built, so a user's own resizing persists for the window's lifetime.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MainWindowSpec {
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub resizable: bool,
+    pub always_on_top: bool,
+}
+
+pub(crate) const MAIN_WINDOW_SPEC: MainWindowSpec = MainWindowSpec {
+    width: 649.0,
+    height: 602.0,
+    min_width: 420.0,
+    min_height: 520.0,
+    resizable: true,
+    always_on_top: true,
+};
+
 pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
     use tauri::Emitter;
     activate_app();
@@ -295,11 +316,13 @@ pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
     // Native window with an overlay (transparent) title bar: keeps the dark
     // themed look while giving real traffic-light controls (close / minimize /
     // fullscreen) and native title-bar dragging.
+    let spec = MAIN_WINDOW_SPEC;
     let result = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(page.into()))
         .title("Greta Flow")
-        .inner_size(780.0, 620.0)
-        .min_inner_size(420.0, 520.0)
-        .resizable(true)
+        .inner_size(spec.width, spec.height)
+        .min_inner_size(spec.min_width, spec.min_height)
+        .resizable(spec.resizable)
+        .always_on_top(spec.always_on_top)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .focused(true)
@@ -650,5 +673,25 @@ mod tests {
             Some(2)
         );
         assert_eq!(generation.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod main_window_spec_tests {
+    use super::MAIN_WINDOW_SPEC;
+
+    #[test]
+    fn main_window_defaults_match_measured_floating_size() {
+        // Oracle: the captain's measured window (649 x 602 logical points), floating.
+        assert_eq!(MAIN_WINDOW_SPEC.width, 649.0);
+        assert_eq!(MAIN_WINDOW_SPEC.height, 602.0);
+        assert!(MAIN_WINDOW_SPEC.always_on_top);
+        assert!(MAIN_WINDOW_SPEC.resizable);
+    }
+
+    #[test]
+    fn main_window_minimum_fits_within_default() {
+        assert!(MAIN_WINDOW_SPEC.min_width <= MAIN_WINDOW_SPEC.width);
+        assert!(MAIN_WINDOW_SPEC.min_height <= MAIN_WINDOW_SPEC.height);
     }
 }
