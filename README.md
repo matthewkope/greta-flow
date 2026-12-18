@@ -326,7 +326,7 @@ settings stay in the config file. Turn one on with its Cargo feature, e.g.
 `cargo tauri build --features meeting-notes` (see `desktop/src-tauri/src/features.rs`):
 
 - `personal-dictionary` — **Personal dictionary**: map misheard forms
-  ("Matthew Cope") to the spelling you want ("Matthew Kope") from the
+  ("Kuber Netties") to the spelling you want ("Kubernetes") from the
   DICTIONARY tab.
 - `spoken-shortcuts` — **Spoken shortcuts**: say a phrase like "my email" and
   its saved text is typed instead; edited from the SHORTCUTS tab.
