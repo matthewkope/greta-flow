@@ -228,7 +228,8 @@ mod tests {
 
     fn dictate(cfg: Config) -> String {
         let snap = cfg.for_app(None);
-        snap.profile.format("email Dana Cope at my email", true, true, false)
+        snap.profile
+            .format("email Dana Cope at my email", true, true, false)
     }
 
     #[test]
