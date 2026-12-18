@@ -95,7 +95,9 @@
     if (!state.entries.length) {
       const text = state.query
         ? `No transcripts match "${state.query}".`
-        : "No transcripts yet. Hold your shortcut and speak, or start meeting notes.";
+        : GF.features.meeting_notes
+          ? "No transcripts yet. Hold your shortcut and speak, or start meeting notes."
+          : "No transcripts yet. Hold your shortcut and speak.";
       list.replaceChildren(el("div", { class: "empty", text }));
       return;
     }

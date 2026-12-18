@@ -49,6 +49,15 @@ jobs:
         run: ../scripts/build-parakeet.sh
       - name: Test
         run: cargo test --locked --all-targets
+      # Hidden features (src/features.rs) must keep building and passing with
+      # their flags on, each alone and all together.
+      - name: Test with hidden features on
+        run: |
+          for features in personal-dictionary spoken-shortcuts meeting-notes \
+            personal-dictionary,spoken-shortcuts,meeting-notes; do
+            cargo clippy --locked --all-targets --features "$features" -- -D warnings
+            cargo test --locked --all-targets --features "$features"
+          done
       - name: Lint
         run: cargo clippy -- -D warnings
       - name: Format

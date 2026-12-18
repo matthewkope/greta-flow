@@ -407,7 +407,8 @@ mod tests {
         let json = r#"{"dictionary":[{"canonical":"Dana Kope","variants":["Dana Cope"],"enabled":true}],
             "spoken_shortcuts":[{"phrase":"my email","text":"user@example.com","enabled":true}]}"#;
         let cfg: crate::config::Config = serde_json::from_str(json).unwrap();
-        let snap = cfg.for_app(None);
+        // Both features on, as in a build with both flags.
+        let snap = cfg.for_app_with(None, ALL_ON);
         assert_eq!(
             fmt(&snap.profile, "email Dana Cope at my email"),
             "email Dana Kope at user@example.com."
@@ -420,7 +421,59 @@ mod tests {
         cfg.profiles.insert("chat".into(), Profile::default());
         cfg.app_profiles
             .insert("com.example.chat".into(), "chat".into());
-        let snap = cfg.for_app(Some("com.example.chat"));
+        let snap = cfg.for_app_with(Some("com.example.chat"), ALL_ON);
         assert_eq!(fmt(&snap.profile, "Dana Cope"), "Dana Kope.");
+    }
+
+    const ALL_ON: crate::features::Features = crate::features::Features {
+        personal_dictionary: true,
+        spoken_shortcuts: true,
+        meeting_notes: true,
+    };
+
+    fn personal_config() -> crate::config::Config {
+        let json = r#"{"dictionary":[{"canonical":"Dana Kope","variants":["Dana Cope"],"enabled":true}],
+            "spoken_shortcuts":[{"phrase":"my email","text":"user@example.com","enabled":true}]}"#;
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn hidden_personal_features_are_not_applied_to_dictations() {
+        let cfg = personal_config();
+        let with = |personal_dictionary, spoken_shortcuts| {
+            let features = crate::features::Features {
+                personal_dictionary,
+                spoken_shortcuts,
+                meeting_notes: false,
+            };
+            let snap = cfg.for_app_with(None, features);
+            fmt(&snap.profile, "email Dana Cope at my email")
+        };
+        assert_eq!(with(false, false), "email Dana Cope at my email.");
+        assert_eq!(with(true, false), "email Dana Kope at my email.");
+        assert_eq!(with(false, true), "email Dana Cope at user@example.com.");
+        assert_eq!(with(true, true), "email Dana Kope at user@example.com.");
+        // The live config keeps the user's entries either way.
+        assert_eq!(cfg.dictionary.len(), 1);
+        assert_eq!(cfg.spoken_shortcuts.len(), 1);
+    }
+
+    #[test]
+    fn this_build_applies_only_the_flagged_lists() {
+        let snap = personal_config().for_app(None);
+        let dictionary = cfg!(feature = "personal-dictionary");
+        let spoken = cfg!(feature = "spoken-shortcuts");
+        assert_eq!(!snap.profile.personal.dictionary.is_empty(), dictionary);
+        assert_eq!(!snap.profile.personal.shortcuts.is_empty(), spoken);
+        let name = if dictionary { "Dana Kope" } else { "Dana Cope" };
+        let target = if spoken {
+            "user@example.com"
+        } else {
+            "my email"
+        };
+        assert_eq!(
+            fmt(&snap.profile, "email Dana Cope at my email"),
+            format!("email {name} at {target}.")
+        );
     }
 }

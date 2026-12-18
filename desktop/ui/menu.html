@@ -18,9 +18,9 @@
         <div class="tabs" role="tablist">
           <button class="tab" role="tab" data-view="home" aria-selected="true"><span class="cursor"></span>HOME</button>
           <button class="tab" role="tab" data-view="history" aria-selected="false"><span class="cursor"></span>HISTORY</button>
-          <button class="tab" role="tab" data-view="meetings" aria-selected="false"><span class="cursor"></span>MEETINGS<span class="badge" id="rec-badge" hidden>● REC</span></button>
-          <button class="tab" role="tab" data-view="dictionary" aria-selected="false"><span class="cursor"></span>DICTIONARY</button>
-          <button class="tab" role="tab" data-view="spoken" aria-selected="false"><span class="cursor"></span>SHORTCUTS</button>
+          <button class="tab" role="tab" data-view="meetings" data-feature="meeting_notes" aria-selected="false" hidden><span class="cursor"></span>MEETINGS<span class="badge" id="rec-badge" hidden>● REC</span></button>
+          <button class="tab" role="tab" data-view="dictionary" data-feature="personal_dictionary" aria-selected="false" hidden><span class="cursor"></span>DICTIONARY</button>
+          <button class="tab" role="tab" data-view="spoken" data-feature="spoken_shortcuts" aria-selected="false" hidden><span class="cursor"></span>SHORTCUTS</button>
           <button class="tab" role="tab" data-view="models" aria-selected="false"><span class="cursor"></span>MODELS</button>
           <button class="tab" role="tab" data-view="settings" aria-selected="false"><span class="cursor"></span>SETTINGS</button>
         </div>
@@ -39,7 +39,7 @@
         <!-- HISTORY: everything said, searchable, exportable -->
         <section class="view" id="view-history" hidden>
           <h1>HISTORY</h1>
-          <p class="lede">Every dictation and meeting, stored only on this Mac.</p>
+          <p class="lede">Every dictation<span data-feature="meeting_notes" hidden> and meeting</span>, stored only on this Mac.</p>
           <div class="row">
             <input class="field" id="history-search" type="search" placeholder="Search past transcripts" aria-label="Search past transcripts" />
           </div>
@@ -47,7 +47,7 @@
             <div class="chips" role="group" aria-label="Show">
               <button class="chip" data-kind="" aria-pressed="true">ALL</button>
               <button class="chip" data-kind="dictation" aria-pressed="false">DICTATION</button>
-              <button class="chip" data-kind="meeting" aria-pressed="false">MEETINGS</button>
+              <button class="chip" data-kind="meeting" data-feature="meeting_notes" aria-pressed="false" hidden>MEETINGS</button>
             </div>
           </div>
           <div id="history-list"></div>
@@ -99,6 +99,8 @@
           </div>
           <div class="msg" id="model-msg" role="status"></div>
           <p class="small">Speech models must be whisper.cpp ggml <b>.bin</b> files. <button class="link" id="model-browse">Browse whisper.cpp models ↗</button></p>
+          <!-- Meeting notes only (features.rs); boot.js shows it when built in. -->
+          <div id="summary-model" data-feature="meeting_notes" hidden>
           <h2>SUMMARY MODEL</h2>
           <p class="lede">Used only for meeting summaries and action items. Separate from speech recognition.</p>
           <div id="summary-status"></div>
@@ -112,6 +114,7 @@
             <button class="btn" id="summary-save">Save</button>
           </div>
           <div class="msg" id="summary-msg" role="status"></div>
+          </div>
         </section>
 
         <!-- SETTINGS: shortcuts and maintenance -->
@@ -120,12 +123,14 @@
           <h2>PUSH-TO-TALK KEYS</h2>
           <div id="hotkeys"></div>
           <div class="item" id="hotkey-record"><span class="bullet">+</span><span class="label">add shortcut…</span></div>
+          <div id="meeting-prompt-settings" data-feature="meeting_notes" hidden>
           <h2>MEETING PROMPT</h2>
           <label class="row"><input type="checkbox" id="md-enabled" /> Ask to take notes when a meeting app uses the microphone</label>
           <p class="small">Checks only whether Zoom, Teams, Webex, FaceTime or Slack is running and has the mic-in-use flag set. No audio, window titles or URLs are read, and nothing records until you press Start.</p>
           <label class="row"><input type="checkbox" id="md-inapp" /> Also ask inside Greta's window</label>
           <div class="msg" id="md-status" role="status"></div>
           <div id="md-apps"></div>
+          </div>
           <h2>TEAMS COMPATIBILITY PASTE</h2>
           <label class="row"><input type="checkbox" id="cp-enabled" /> Paste into Teams (experimental)</label>
           <p class="small">Off by default. Used only for the new Microsoft Teams app, and only when Teams reports no focused text field. Greta then puts the transcript on the clipboard for a moment, sends one Cmd+V to Teams (no Enter, no retry), and restores your previous clipboard if nothing has replaced it. While the transcript is on the clipboard, clipboard managers and other apps can read it. Greta can't see which Teams field receives the text, so check it before you send. It is never used when secure input (a password field) is active. Other apps are unchanged.</p>

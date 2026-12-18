@@ -11,6 +11,8 @@ mod config;
 mod dictionary;
 #[path = "../src/engine.rs"]
 mod engine;
+#[path = "../src/features.rs"]
+mod features;
 #[path = "../src/history.rs"]
 mod history;
 #[path = "../src/inject.rs"]

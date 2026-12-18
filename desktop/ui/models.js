@@ -56,7 +56,9 @@
     }
     document.getElementById("model-rows").replaceChildren(...s.rows.map(row));
     document.getElementById("model-cycle").disabled = !s.can_cycle;
+    // No summary model while meeting notes are off in this build.
     const sum = s.summary;
+    if (!sum) return;
     const ok = sum.state === "ready" || sum.state === "loading";
     document.getElementById("summary-status").replaceChildren(
       el("div", { class: "item static" },
