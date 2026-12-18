@@ -82,7 +82,7 @@
     }
     const items = page.entries;
     if (!items.length) {
-      box.replaceChildren(el("div", { class: "empty", text: "Nothing yet today. Hold your shortcut and speak." }));
+      box.replaceChildren(el("div", { class: "empty", text: "Nothing yet today. Use your shortcut to dictate." }));
       return;
     }
     box.replaceChildren(...items.map((e) => GF.renderEntry(e)));
