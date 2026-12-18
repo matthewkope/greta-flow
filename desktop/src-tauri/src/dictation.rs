@@ -74,10 +74,13 @@ pub(crate) fn start_recording(app: &AppHandle) {
         let target = match inject::on_main_thread(&capture_app, move || {
             // The onboarding practice step is checked first and never queries
             // Accessibility; everything else uses the external capture.
-            let target = match crate::practice::capture(&practice_app) {
+            let mut target = match crate::practice::capture(&practice_app) {
                 Some(practice) => practice,
                 None => inject::Target::capture(compatibility)?,
             };
+            // Tap dictations are long: deliver to the captured field even if
+            // focus moved meanwhile (Accessibility route only).
+            target.follow_focus = tap_pid.is_none();
             if tap_pid.is_some_and(|pid| pid != Some(target.pid)) {
                 return Err("Destination changed since key-down; use recovery text".into());
             }

@@ -650,6 +650,10 @@ pub struct Target {
     destination: Destination<NativeTarget>,
     pub pid: i32,
     diagnostics: RouteDiagnostics,
+    /// When false (tap mode), an Accessibility destination is written even if
+    /// focus moved away, provided the captured element still exists, belongs
+    /// to the same app and accepts AXSelectedText.
+    pub follow_focus: bool,
 }
 impl Target {
     pub fn capture(compatibility: Compatibility) -> Result<Self, String> {
@@ -660,6 +664,7 @@ impl Target {
                 destination,
                 pid,
                 diagnostics,
+                follow_focus: true,
             }),
             Err(e) => {
                 log::info!("insertion_route {}", diagnostics.to_json());
@@ -684,6 +689,7 @@ impl Target {
             destination,
             pid: Mac.own_pid(),
             diagnostics,
+            follow_focus: true,
         }
     }
     /// The compatibility paste route has no insertion receipt.
@@ -692,11 +698,23 @@ impl Target {
     }
     pub fn validate(&self) -> Result<(), String> {
         require_main_thread()?;
-        self.destination.validate(&Mac)
+        match &self.destination {
+            Destination::Accessibility(native) if !self.follow_focus => native.validate_detached(),
+            destination => destination.validate(&Mac),
+        }
     }
     pub fn insert(&self, text: &str) -> Result<(), String> {
         require_main_thread()?;
-        self.destination.insert(&Mac, text)
+        match &self.destination {
+            Destination::Accessibility(native) if !self.follow_focus => {
+                if text.is_empty() {
+                    return Ok(());
+                }
+                native.validate_detached()?;
+                native.write(text)
+            }
+            destination => destination.insert(&Mac, text),
+        }
     }
 }
 
@@ -718,11 +736,26 @@ impl NativeTarget {
         }
         Ok(())
     }
+    /// Tap mode: the captured element need not be focused, but it must still
+    /// exist in the same process and secure input must be off.
+    fn validate_detached(&self) -> Result<(), String> {
+        if Mac.secure_input() {
+            return Err("Secure input is active; transcript retained for recovery".into());
+        }
+        let mut pid = 0;
+        if unsafe { AXUIElementGetPid(self.element.0, &mut pid) } != 0 || pid != self.pid {
+            return Err("Destination no longer exists; transcript retained for recovery".into());
+        }
+        Ok(())
+    }
     pub fn insert(&self, text: &str) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
         }
         self.validate()?;
+        self.write(text)
+    }
+    fn write(&self, text: &str) -> Result<(), String> {
         let key = CFString::new("AXSelectedText");
         let mut writable = 0;
         if unsafe {
