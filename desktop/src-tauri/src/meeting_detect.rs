@@ -234,9 +234,7 @@ fn run(app: AppHandle) {
         };
         let busy = {
             let st = app.state::<AppState>();
-            st.meeting.is_active()
-                || st.recording.load(Ordering::SeqCst)
-                || st.processing.load(Ordering::SeqCst)
+            st.meeting.is_active() || st.is_recording() || st.processing.load(Ordering::SeqCst)
         };
         let now_ms = start.elapsed().as_millis() as u64;
         let result = tick(

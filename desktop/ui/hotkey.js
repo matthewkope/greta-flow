@@ -69,7 +69,7 @@ window.addEventListener("keyup", (e) => {
   accel = mod;
   combo.textContent = SYMBOLS[mod];
   save.disabled = false;
-  note.textContent = `${SYMBOLS[mod]} held alone will be push-to-talk — combos using it still work normally`;
+  note.textContent = `${SYMBOLS[mod]} will be your dictation shortcut`;
 });
 
 save.onclick = () => {
