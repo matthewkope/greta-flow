@@ -13,16 +13,7 @@ editor, browser, chat, anywhere.
   words ("um", "uh") are removed automatically
 - 📋 **Spoken lists** — "one, buy milk… two, walk the dog" becomes a real
   numbered list, typed line by line
-- 📖 **Personal dictionary** — map misheard forms ("Matthew Cope") to the
-  spelling you want ("Matthew Kope"); edit it from the menu's **Words** section
-- 🔤 **Spoken shortcuts** — say a phrase like "my email" and its saved text is
-  typed instead; also edited from **Words**
 - 🕘 **History** — recent dictations live in the tray menu; click one to type it again
-- 📝 **Meeting notes** — open **Meeting Notes…** from the menu bar, press Start
-  before a Zoom, Teams, or any other call, and get a timestamped transcript of
-  your microphone and the call's system audio. An optional local Qwen3 model
-  (~2.3 GB download) writes summaries and action items. Meetings are saved privately in
-  `~/Library/Application Support/gretchen-flow/meetings/` and listed in that window.
 - 🔒 **Local-first** — audio never leaves your machine
 - 🎯 **Accurate and lightweight** — Parakeet TDT v2 (~464 MB), with optional Whisper models
   with Metal acceleration on Apple Silicon
@@ -326,6 +317,25 @@ does not claim to fix that behavior. See [benchmark results](docs/ASR_BENCHMARK_
 The upcoming Homebrew cask will download the signed release DMG and verify its
 SHA-256 checksum. Existing explicit model choices are kept; select Parakeet v2
 from the Model menu to change an older Whisper configuration.
+
+### Hidden features
+
+These features are kept in the code but are off in normal builds. While off,
+the app doesn't show them and they do nothing in the background; their saved
+settings stay in the config file. Turn one on with its Cargo feature, e.g.
+`cargo tauri build --features meeting-notes` (see `desktop/src-tauri/src/features.rs`):
+
+- `personal-dictionary` — **Personal dictionary**: map misheard forms
+  ("Matthew Cope") to the spelling you want ("Matthew Kope") from the
+  DICTIONARY tab.
+- `spoken-shortcuts` — **Spoken shortcuts**: say a phrase like "my email" and
+  its saved text is typed instead; edited from the SHORTCUTS tab.
+- `meeting-notes` — **Meeting notes**: the MEETINGS tab and **Meeting Notes…**
+  in the menu bar record a timestamped transcript of your microphone and the
+  call's system audio; an optional local Qwen3 model (~2.3 GB download) writes
+  summaries and action items, and an opt-in prompt asks when a meeting app
+  uses the microphone. Meetings are saved privately in
+  `~/Library/Application Support/gretchen-flow/meetings/`.
 
 ### Backend changes awaiting review
 

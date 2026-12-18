@@ -144,7 +144,8 @@ pub struct ModelsState {
     ready: bool,
     can_cycle: bool,
     rows: Vec<ModelRow>,
-    summary: crate::summary::SummaryRuntimeStatus,
+    /// The meeting summary model; `None` while meeting notes are off.
+    summary: Option<crate::summary::SummaryRuntimeStatus>,
 }
 
 fn label_for(cfg: &Config, id: &str) -> String {
@@ -209,7 +210,7 @@ fn build_state(cfg: &Config, active: &str, ready: bool) -> ModelsState {
         ready,
         can_cycle: next_model(&ids, active).is_some(),
         rows,
-        summary: crate::summary::runtime_status(cfg),
+        summary: crate::features::MEETING_NOTES.then(|| crate::summary::runtime_status(cfg)),
     }
 }
 
@@ -310,6 +311,7 @@ pub(crate) fn models_cycle(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub(crate) fn summary_model_clear(app: AppHandle) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     update_config(&app, |cfg| {
         cfg.summary_model = None;
         Ok(())
@@ -321,6 +323,7 @@ pub(crate) fn summary_model_clear(app: AppHandle) -> Result<(), String> {
 pub(crate) fn summary_model_pick_folder(
     app: AppHandle,
 ) -> Result<Option<crate::summary::SummaryModelInfo>, String> {
+    crate::features::require_meeting_notes()?;
     let Some(path) = crate::setup::choose_summary_folder() else {
         return Ok(None);
     };

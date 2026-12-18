@@ -61,6 +61,32 @@ GF.timeOfDay = (ms) =>
   new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 GF.num = (n) => (n === null || n === undefined ? "—" : Number(n).toLocaleString());
 
+// ---- build flags (features.rs) ----
+// Features that are off in this build stay hidden: their tabs, sections and
+// other parts are marked data-feature="<flag>" and start out hidden in
+// menu.html. boot.js calls GF.loadFeatures() before anything else renders.
+const FEATURE_VIEWS = { meetings: "meeting_notes", dictionary: "personal_dictionary", spoken: "spoken_shortcuts" };
+GF.features = { personal_dictionary: false, spoken_shortcuts: false, meeting_notes: false };
+GF.loadFeatures = async () => {
+  try {
+    GF.features = await GF.call("app_features");
+  } catch (_) {
+    // Unknown: keep everything optional hidden.
+  }
+  for (const node of document.querySelectorAll("[data-feature]")) {
+    node.hidden = !GF.features[node.dataset.feature];
+  }
+  // A section whose feature is off is removed, so GF.show() (including a
+  // tray or #hash request for it) falls back to HOME.
+  for (const [view, flag] of Object.entries(FEATURE_VIEWS)) {
+    if (GF.features[flag]) continue;
+    const section = document.getElementById(`view-${view}`);
+    if (section) section.remove();
+    delete GF.views[view];
+  }
+  return GF.features;
+};
+
 // ---- tabs ----
 let current = "home";
 GF.show = (name) => {
@@ -166,11 +192,11 @@ document.getElementById("cp-enabled").onchange = (e) =>
 GF.views.settings = {
   async show() {
     renderShortcuts(await GF.call("menu_state"));
-    renderDetect(await GF.call("meeting_detect_state"));
+    if (GF.features.meeting_notes) renderDetect(await GF.call("meeting_detect_state"));
     renderCompat(GF.call("compatibility_paste_state"));
   },
   async refresh() {
-    renderDetect(await GF.call("meeting_detect_state"));
+    if (GF.features.meeting_notes) renderDetect(await GF.call("meeting_detect_state"));
   },
 };
 

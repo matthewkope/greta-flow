@@ -161,8 +161,25 @@ impl Config {
         }
     }
 
+    /// The per-dictation snapshot for the app `bundle`. The personal
+    /// dictionary and spoken shortcuts are attached only when their build
+    /// flags are on (see `features.rs`); the live config keeps them either way.
     pub fn for_app(&self, bundle: Option<&str>) -> Self {
+        self.for_app_with(bundle, crate::features::BUILT)
+    }
+
+    pub(crate) fn for_app_with(
+        &self,
+        bundle: Option<&str>,
+        features: crate::features::Features,
+    ) -> Self {
         let mut cfg = self.clone();
+        if !features.personal_dictionary {
+            cfg.dictionary.clear();
+        }
+        if !features.spoken_shortcuts {
+            cfg.spoken_shortcuts.clear();
+        }
         let name = bundle
             .and_then(|b| self.app_profiles.get(b))
             .or(self.active_profile.as_ref());
@@ -172,8 +189,8 @@ impl Config {
         cfg.profile.vocabulary.extend(self.vocabulary.clone());
         cfg.vocabulary = cfg.profile.vocabulary.clone();
         cfg.profile.personal = crate::dictionary::Personal {
-            dictionary: self.dictionary.clone(),
-            shortcuts: self.spoken_shortcuts.clone(),
+            dictionary: cfg.dictionary.clone(),
+            shortcuts: cfg.spoken_shortcuts.clone(),
         };
         cfg
     }

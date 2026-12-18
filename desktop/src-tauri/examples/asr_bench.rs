@@ -4,6 +4,8 @@
 mod config;
 #[path = "../src/dictionary.rs"]
 mod dictionary;
+#[path = "../src/features.rs"]
+mod features;
 #[path = "../src/history.rs"]
 mod history;
 #[path = "../src/lists.rs"]
