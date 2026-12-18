@@ -21,7 +21,8 @@ pub(crate) fn start_recording(app: &AppHandle) {
         show_setup(app);
         return;
     }
-    let snapshot = state.cfg.lock_recover().clone();
+    // Hidden personal features (build flags) never touch a dictation.
+    let snapshot = state.cfg.lock_recover().clone().without_hidden_features();
     let (context_tx, context_rx) = std::sync::mpsc::channel();
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     {

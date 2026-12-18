@@ -8,6 +8,15 @@ edition = "2021"
 
 [features]
 test-build = []
+# Hidden features. Their code stays in the app but is off unless the build
+# enables it, e.g. `cargo build --features meeting-notes`. While off, the menus
+# don't show them and they do nothing in the background.
+# Personal dictionary: WORDS > personal dictionary… and its corrections.
+personal-dictionary = []
+# Spoken shortcuts: WORDS > spoken shortcuts… and its phrase expansions.
+spoken-shortcuts = []
+# Meeting notes: tray "Meeting Notes…", meeting capture, system audio, summaries.
+meeting-notes = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

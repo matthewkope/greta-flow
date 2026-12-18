@@ -13,16 +13,7 @@ editor, browser, chat, anywhere.
   words ("um", "uh") are removed automatically
 - 📋 **Spoken lists** — "one, buy milk… two, walk the dog" becomes a real
   numbered list, typed line by line
-- 📖 **Personal dictionary** — map misheard forms ("Matthew Cope") to the
-  spelling you want ("Matthew Kope"); edit it from the menu's **Words** section
-- 🔤 **Spoken shortcuts** — say a phrase like "my email" and its saved text is
-  typed instead; also edited from **Words**
 - 🕘 **History** — recent dictations live in the tray menu; click one to type it again
-- 📝 **Meeting notes** — open **Meeting Notes…** from the menu bar, press Start
-  before a Zoom, Teams, or any other call, and get a timestamped transcript of
-  your microphone and the call's system audio. An optional local Qwen3 model
-  (~2.3 GB download) writes summaries and action items. Meetings are saved privately in
-  `~/Library/Application Support/gretchen-flow/meetings/` and listed in that window.
 - 🔒 **Local-first** — audio never leaves your machine
 - 🎯 **Accurate and lightweight** — Parakeet TDT v2 (~464 MB), with optional Whisper models
   with Metal acceleration on Apple Silicon
@@ -147,6 +138,24 @@ cd greta-flow/desktop/src-tauri
 cargo tauri dev
 ```
 
+### Hidden features
+
+These features are in the code but off by default, so the menus don't show
+them and they do nothing in the background. Turn one on with its Cargo feature:
+
+| Feature | Flag | What it adds |
+|---|---|---|
+| Personal dictionary | `personal-dictionary` | **Words ▸ personal dictionary…**: map misheard forms ("Ada Love Lace") to the spelling you want ("Ada Lovelace") |
+| Spoken shortcuts | `spoken-shortcuts` | **Words ▸ spoken shortcuts…**: say a phrase like "my email" and its saved text is typed instead |
+| Meeting notes | `meeting-notes` | **Meeting Notes…** in the menu bar: timestamped transcripts of your microphone and the call's system audio, with optional local summaries from a Qwen3 model (~2.3 GB download). Meetings are saved in `~/Library/Application Support/gretchen-flow/meetings/` |
+
+```bash
+cargo tauri dev --features personal-dictionary,spoken-shortcuts,meeting-notes
+```
+
+While a flag is off, saved dictionary entries and shortcuts stay in
+`config.json` untouched but aren't applied to dictations.
+
 ## First run — download a model
 
 **Greta Flow ships with no speech model**, so you pick the one you want.
@@ -224,9 +233,11 @@ hidden.
 - `vocabulary` (Whisper only): words and phrases (names, jargon, brands) that recognition is
   biased toward, so they come out spelled the way you wrote them
 - `dictionary`: corrections applied after recognition — each listed misheard
-  `variant` is replaced with its `canonical` spelling (any engine)
+  `variant` is replaced with its `canonical` spelling (any engine); applied
+  only in builds with the `personal-dictionary` flag (see Hidden features)
 - `spoken_shortcuts`: when a whole `phrase` is spoken, its literal `text` is
-  inserted instead; an empty `text` leaves the phrase as spoken
+  inserted instead; an empty `text` leaves the phrase as spoken; applied only
+  in builds with the `spoken-shortcuts` flag
 
 Most settings can also be changed from the window/tray menu (model, shortcuts).
 After hand-editing `config.json`, choose **Reload Config** from the menu to
@@ -243,7 +254,7 @@ System Settings → Privacy & Security — the app (or your terminal, when using
 1. **Microphone** — to hear you
 2. **Accessibility** — to type the transcribed text into other apps
 3. **Input Monitoring** — to detect the Fn / 🌐 Globe key
-4. **System audio recording** (only for meeting notes) — requested when you
+4. **System audio recording** (only for meeting notes, a hidden feature) — requested when you
    start a meeting, so the remote side of a call is transcribed too
 
 Released builds retain a stable signing certificate and bundle ID. The app-path

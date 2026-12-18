@@ -10,6 +10,19 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) const WINDOW: &str = "meetings";
 
+/// Build flag for meeting notes (Cargo feature `meeting-notes`). Off by
+/// default: the tray hides "Meeting Notes…" and the commands below refuse to
+/// record, capture system audio, summarize, or download a summary model.
+pub(crate) const ENABLED: bool = cfg!(feature = "meeting-notes");
+
+fn require_enabled() -> Result<(), String> {
+    if ENABLED {
+        Ok(())
+    } else {
+        Err("Meeting notes aren't available in this build.".into())
+    }
+}
+
 #[tauri::command]
 pub(crate) fn meeting_state(app: AppHandle) -> StateView {
     app.state::<AppState>().meeting.view()
@@ -20,6 +33,7 @@ pub(crate) fn meeting_state(app: AppHandle) -> StateView {
 /// refused while a meeting is active.
 #[tauri::command(async)]
 pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<(), String> {
+    require_enabled()?;
     let mode = SourceMode::parse(source.as_deref())?;
     let state = app.state::<AppState>();
     if !state.engine_ready.load(Ordering::SeqCst) {
@@ -33,7 +47,12 @@ pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<()
         }
         state.meeting.reserve()?;
     }
-    let mut cfg = state.cfg.lock_recover().for_app(None);
+    let mut cfg = state
+        .cfg
+        .lock_recover()
+        .clone()
+        .without_hidden_features()
+        .for_app(None);
     cfg.profile.mode = crate::profile::Mode::Literal;
     let transcriber = || -> Transcriber {
         let engine = Arc::clone(&state.engine);
@@ -113,6 +132,7 @@ pub(crate) fn meeting_get(id: String) -> Result<Option<MeetingRecord>, String> {
 
 #[tauri::command]
 pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
+    require_enabled()?;
     if app.state::<AppState>().meeting.view().id.as_deref() == Some(id.as_str()) {
         return Err("Stop the meeting before deleting it.".into());
     }
@@ -123,6 +143,7 @@ pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
 /// main thread like other pasteboard writes.
 #[tauri::command]
 pub(crate) fn meeting_copy(id: String) -> Result<(), String> {
+    require_enabled()?;
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     let record = Store::default_store()
@@ -148,6 +169,7 @@ pub(crate) async fn meeting_summarize(
     app: AppHandle,
     id: String,
 ) -> Result<meeting_notes::MeetingSummary, String> {
+    require_enabled()?;
     tauri::async_runtime::spawn_blocking(move || summarize_blocking(&app, &id))
         .await
         .map_err(|e| e.to_string())?
@@ -242,6 +264,7 @@ pub(crate) fn summary_model_set_path(
     app: AppHandle,
     path: String,
 ) -> Result<crate::summary::SummaryModelInfo, String> {
+    require_enabled()?;
     let info = crate::summary::validate_model_dir(std::path::Path::new(path.trim()))?;
     save_summary_model(&app, info.path.clone());
     Ok(info)
@@ -250,6 +273,7 @@ pub(crate) fn summary_model_set_path(
 /// Download the pinned summary model. Only called on an explicit click.
 #[tauri::command]
 pub(crate) async fn summary_model_download(app: AppHandle) -> Result<(), String> {
+    require_enabled()?;
     crate::summary::begin_download()?;
     let result = tauri::async_runtime::spawn_blocking(|| {
         crate::summary::download_pinned(&crate::summary::default_model_dir())
@@ -274,6 +298,9 @@ pub(crate) fn meeting_open_window(app: AppHandle) {
 }
 
 pub(crate) fn open_window(app: &AppHandle) {
+    if !ENABLED {
+        return;
+    }
     crate::setup::activate_app();
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.show();
@@ -299,5 +326,16 @@ pub(crate) fn open_window(app: &AppHandle) {
             let _ = window.set_focus();
         }
         Err(e) => log::error!("couldn't open meeting window: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meeting_commands_refuse_unless_built_with_the_flag() {
+        assert_eq!(ENABLED, cfg!(feature = "meeting-notes"));
+        assert_eq!(require_enabled().is_ok(), ENABLED);
     }
 }

@@ -103,6 +103,9 @@ pub(crate) struct MenuState {
     /// Whether another shortcut can still be added (fewer than MAX_SHORTCUTS).
     can_add_shortcut: bool,
     recent: Vec<String>,
+    /// Build flags for the WORDS section; hidden when both are off.
+    personal_dictionary: bool,
+    spoken_shortcuts: bool,
 }
 
 /// Snapshot of everything the window renders.
@@ -151,6 +154,8 @@ pub(crate) fn menu_state(app: AppHandle) -> MenuState {
         can_add_shortcut: shortcuts.len() < MAX_SHORTCUTS,
         shortcuts,
         recent,
+        personal_dictionary: crate::dictionary::PERSONAL_DICTIONARY,
+        spoken_shortcuts: crate::dictionary::SPOKEN_SHORTCUTS,
     }
 }
 

@@ -122,6 +122,27 @@ impl Config {
         };
         cfg
     }
+
+    /// Drop the lists of personal features that are off in this build, so a
+    /// dictation snapshot never applies them. Use only on per-dictation
+    /// copies: the live config and the file keep the user's entries.
+    pub fn without_hidden_features(self) -> Self {
+        self.with_features(
+            crate::dictionary::PERSONAL_DICTIONARY,
+            crate::dictionary::SPOKEN_SHORTCUTS,
+        )
+    }
+
+    fn with_features(mut self, dictionary: bool, spoken_shortcuts: bool) -> Self {
+        if !dictionary {
+            self.dictionary.clear();
+        }
+        if !spoken_shortcuts {
+            self.spoken_shortcuts.clear();
+        }
+        self
+    }
+
     pub fn load() -> Self {
         let path = config_path();
         std::fs::read_to_string(&path)
@@ -197,5 +218,54 @@ mod tests {
         assert_eq!(copy.profile.mode, crate::profile::Mode::Literal);
         assert_eq!(copy.vocabulary, snapshot.vocabulary);
         assert!(!copy.streaming);
+    }
+
+    fn personal_config() -> Config {
+        let json = r#"{"dictionary":[{"canonical":"Dana Kope","variants":["Dana Cope"],"enabled":true}],
+            "spoken_shortcuts":[{"phrase":"my email","text":"user@example.com","enabled":true}]}"#;
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn dictate(cfg: Config) -> String {
+        let snap = cfg.for_app(None);
+        snap.profile.format("email Dana Cope at my email", true, true, false)
+    }
+
+    #[test]
+    fn hidden_personal_features_are_not_applied_to_dictations() {
+        let cfg = personal_config();
+        assert_eq!(
+            dictate(cfg.clone().with_features(false, false)),
+            "email Dana Cope at my email."
+        );
+        assert_eq!(
+            dictate(cfg.clone().with_features(true, false)),
+            "email Dana Kope at my email."
+        );
+        assert_eq!(
+            dictate(cfg.clone().with_features(false, true)),
+            "email Dana Cope at user@example.com."
+        );
+        assert_eq!(
+            dictate(cfg.with_features(true, true)),
+            "email Dana Kope at user@example.com."
+        );
+    }
+
+    #[test]
+    fn build_flags_decide_what_dictations_apply() {
+        let cfg = personal_config();
+        let snap = cfg.clone().without_hidden_features();
+        assert_eq!(
+            !snap.dictionary.is_empty(),
+            crate::dictionary::PERSONAL_DICTIONARY
+        );
+        assert_eq!(
+            !snap.spoken_shortcuts.is_empty(),
+            crate::dictionary::SPOKEN_SHORTCUTS
+        );
+        // The original (live) config keeps the user's entries either way.
+        assert_eq!(cfg.dictionary.len(), 1);
+        assert_eq!(cfg.spoken_shortcuts.len(), 1);
     }
 }

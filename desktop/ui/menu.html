@@ -143,9 +143,12 @@
         <div id="recent"></div>
         <div class="item" id="recent-clear" style="display:none"><span class="bullet">✕</span><span class="label">clear history</span></div>
 
+        <!-- Hidden unless the build enables personal-dictionary or spoken-shortcuts. -->
+        <div id="words" hidden>
         <h2>WORDS</h2>
-        <div class="item" id="open-dictionary" data-view="dictionary"><span class="bullet">•</span><span class="label">personal dictionary…</span></div>
-        <div class="item" id="open-spoken" data-view="spoken"><span class="bullet">•</span><span class="label">spoken shortcuts…</span></div>
+        <div class="item" id="open-dictionary" data-view="dictionary" hidden><span class="bullet">•</span><span class="label">personal dictionary…</span></div>
+        <div class="item" id="open-spoken" data-view="spoken" hidden><span class="bullet">•</span><span class="label">spoken shortcuts…</span></div>
+        </div>
         </section>
 
         <section id="view-dictionary" hidden>

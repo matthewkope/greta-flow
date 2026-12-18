@@ -129,6 +129,15 @@ async function render() {
   // Offer "clear history" only when there's something to clear.
   document.getElementById("recent-clear").style.display =
     s.recent.length ? "" : "none";
+
+  // WORDS entries appear only when the build enables them.
+  document.getElementById("open-dictionary").hidden = !s.personal_dictionary;
+  document.getElementById("open-spoken").hidden = !s.spoken_shortcuts;
+  document.getElementById("words").hidden = !(s.personal_dictionary || s.spoken_shortcuts);
+  if ((currentView === "dictionary" && !s.personal_dictionary) ||
+      (currentView === "spoken" && !s.spoken_shortcuts)) {
+    showView("main");
+  }
 }
 
 document.getElementById("model-file").onclick = () => invoke("menu_model_from_file");

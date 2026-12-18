@@ -16,6 +16,14 @@
 //! scanned again, so expansions cannot cascade.
 use serde::{Deserialize, Serialize};
 
+/// Build flag for the personal dictionary (Cargo feature
+/// `personal-dictionary`). Off by default: the menu hides it and dictations
+/// ignore saved entries, which are kept in the config file untouched.
+pub const PERSONAL_DICTIONARY: bool = cfg!(feature = "personal-dictionary");
+/// Build flag for spoken shortcuts (Cargo feature `spoken-shortcuts`). Off by
+/// default, with the same behavior as `PERSONAL_DICTIONARY`.
+pub const SPOKEN_SHORTCUTS: bool = cfg!(feature = "spoken-shortcuts");
+
 pub const MAX_ENTRIES: usize = 500;
 pub const MAX_TRIGGER_CHARS: usize = 100;
 pub const MAX_TEXT_CHARS: usize = 2000;

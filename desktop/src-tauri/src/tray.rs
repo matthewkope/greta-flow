@@ -178,34 +178,9 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     hotkey_menu.append(&hotkey_add)?;
     menu.append(&hotkey_menu)?;
 
-    menu.append(&MenuItem::with_id(
-        app,
-        "meetings",
-        "Meeting Notes…",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        "setup",
-        "Run Setup Again…",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        "reload-config",
-        "Reload Config",
-        true,
-        None::<&str>,
-    )?)?;
-    menu.append(&MenuItem::with_id(
-        app,
-        "quit",
-        "Quit Greta Flow",
-        true,
-        None::<&str>,
-    )?)?;
+    for (id, label) in action_items(crate::meeting_cmds::ENABLED) {
+        menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    }
 
     Ok(MenuHandles {
         menu,
@@ -217,6 +192,19 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
         hotkey_slots,
         hotkey_add,
     })
+}
+
+/// The plain items at the bottom of the tray menu, in order: (id, label).
+/// "Meeting Notes…" is listed only when the `meeting-notes` feature is on.
+fn action_items(meetings: bool) -> Vec<(&'static str, &'static str)> {
+    let mut items = Vec::new();
+    if meetings {
+        items.push(("meetings", "Meeting Notes…"));
+    }
+    items.push(("setup", "Run Setup Again…"));
+    items.push(("reload-config", "Reload Config"));
+    items.push(("quit", "Quit Greta Flow"));
+    items
 }
 
 /// Update the tray menu in place on the main thread.
@@ -339,7 +327,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         show_setup(app);
         return;
     }
-    if id == "meetings" {
+    if id == "meetings" && crate::meeting_cmds::ENABLED {
         crate::meeting_cmds::open_window(app);
         return;
     }
@@ -413,4 +401,34 @@ pub(crate) fn initialize(app: &AppHandle) -> tauri::Result<()> {
     MENU_HANDLES.with(|cell| *cell.borrow_mut() = Some(handles));
     refresh_menu(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meeting_notes_item_follows_its_build_flag() {
+        assert_eq!(
+            action_items(false),
+            [
+                ("setup", "Run Setup Again…"),
+                ("reload-config", "Reload Config"),
+                ("quit", "Quit Greta Flow"),
+            ]
+        );
+        assert_eq!(
+            action_items(true),
+            [
+                ("meetings", "Meeting Notes…"),
+                ("setup", "Run Setup Again…"),
+                ("reload-config", "Reload Config"),
+                ("quit", "Quit Greta Flow"),
+            ]
+        );
+        let shown = action_items(crate::meeting_cmds::ENABLED)
+            .iter()
+            .any(|(id, _)| *id == "meetings");
+        assert_eq!(shown, cfg!(feature = "meeting-notes"));
+    }
 }
