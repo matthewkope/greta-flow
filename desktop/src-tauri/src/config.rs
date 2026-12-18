@@ -4,7 +4,7 @@
 //! is left alone.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2";
 
@@ -74,7 +74,7 @@ impl Default for Config {
             language: "en".into(),
             // Fn/Globe is the default push-to-talk key; users add up to 2 more.
             shortcuts: vec!["Fn".into()],
-            hotkey_mode: "hold".into(),
+            hotkey_mode: "toggle".into(),
             cancel_shortcut: None,
             retry_shortcut: None,
             recovery_shortcut: None,
@@ -123,29 +123,88 @@ impl Config {
         cfg
     }
     pub fn load() -> Self {
+        Self::read_settings(&config_path(), false).unwrap_or_default()
+    }
+
+    /// Older desktop builds wrote the hold default on unrelated saves (even
+    /// model selection). Migrate that file shape once. A minimal hand-written
+    /// config or a choice made through the new menu keeps its explicit mode.
+    pub fn startup() -> Self {
         let path = config_path();
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .map(|mut cfg| {
-                if cfg.model.is_empty() {
-                    cfg.model = DEFAULT_MODEL.into();
-                }
-                cfg
-            })
-            .unwrap_or_default()
+        match Self::read_settings(&path, true) {
+            Ok(cfg) => cfg,
+            Err(error) => {
+                log::warn!("Unable to migrate shortcut mode: {error}");
+                Self::load()
+            }
+        }
+    }
+
+    fn read_settings(path: &Path, startup: bool) -> std::io::Result<Self> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut cfg: Self = serde_json::from_slice(&bytes)?;
+        if cfg.model.is_empty() {
+            cfg.model = DEFAULT_MODEL.into();
+        }
+        if startup && cfg.hotkey_mode == "hold" && !cfg.extra.contains_key("hotkey_mode_version") {
+            let saved: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if ["shortcuts", "model", "icon_theme", "pause_punctuation_ms"]
+                .iter()
+                .all(|key| saved.get(key).is_some())
+            {
+                cfg.hotkey_mode = "toggle".into();
+                cfg.write_to(path)?;
+            }
+        }
+        Ok(cfg)
+    }
+
+    pub fn set_hotkey_mode(&mut self, mode: &str) -> Result<(), String> {
+        self.save_mode(mode, &config_path())
+            .map_err(|e| format!("Couldn't save shortcut mode: {e}"))
+    }
+
+    fn save_mode(&mut self, mode: &str, path: &Path) -> std::io::Result<()> {
+        if !matches!(mode, "hold" | "toggle") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Unknown shortcut mode",
+            ));
+        }
+        let mut disk = Self::read_settings(path, false)?;
+        disk.hotkey_mode = mode.into();
+        disk.write_to(path)?;
+        self.hotkey_mode = disk.hotkey_mode;
+        Ok(())
     }
 
     /// Write the file atomically and report failures.
     pub fn try_save(&self) -> std::io::Result<()> {
-        let path = config_path();
+        self.write_to(&config_path())
+    }
+
+    fn write_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let json = self.settings_json()?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json + "\n")?;
-        std::fs::rename(&tmp, &path)
+        std::fs::rename(&tmp, path)
+    }
+
+    // Mark every desktop save, including unrelated changes made after a
+    // hand-written hold selection. Never migrate such a file next launch.
+    fn settings_json(&self) -> std::io::Result<String> {
+        let mut settings = serde_json::to_value(self)?;
+        if settings.get("hotkey_mode_version").is_none() {
+            settings["hotkey_mode_version"] = 1.into();
+        }
+        Ok(serde_json::to_string_pretty(&settings)?)
     }
 
     pub fn save(&self) {
@@ -153,7 +212,7 @@ impl Config {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
+        if let Ok(json) = self.settings_json() {
             let _ = std::fs::write(path, json + "\n");
         }
     }
@@ -162,6 +221,48 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tap_default_and_legacy_migration_preserve_subsequent_choices() {
+        let dir = std::env::temp_dir().join(format!("greta-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(Config::default().hotkey_mode, "toggle");
+        assert_eq!(
+            serde_json::from_str::<Config>("{}").unwrap().hotkey_mode,
+            "toggle"
+        );
+        std::fs::write(&path, r#"{"hotkey_mode":"hold"}"#).unwrap();
+        assert_eq!(
+            Config::read_settings(&path, true).unwrap().hotkey_mode,
+            "hold"
+        );
+        let mut old = Config {
+            hotkey_mode: "hold".into(),
+            ..Config::default()
+        };
+        old.extra.insert("custom".into(), true.into());
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut live = Config::read_settings(&path, true).unwrap();
+        assert_eq!(live.hotkey_mode, "toggle");
+        assert_eq!(
+            Config::read_settings(&path, false).unwrap().hotkey_mode,
+            "toggle"
+        );
+        for mode in ["hold", "toggle"] {
+            live.save_mode(mode, &path).unwrap();
+            let saved = Config::read_settings(&path, true).unwrap();
+            assert_eq!(saved.hotkey_mode, mode);
+            assert_eq!(saved.extra["custom"], true);
+        }
+        assert!(live.save_mode("invalid", &path).is_err());
+        std::fs::write(&path, "bad json").unwrap();
+        assert!(live.save_mode("hold", &path).is_err());
+        assert_eq!(live.hotkey_mode, "toggle");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad json");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn new_config_defaults_to_parakeet() {
         assert_eq!(Config::default().model, DEFAULT_MODEL);

@@ -1,10 +1,11 @@
 //! Native shortcut registration and bare-modifier dispatch.
 use crate::commands::{cancel_dictation, recover_dictation, retry_dictation};
 use crate::dictation::{start_recording, stop_and_transcribe};
+use crate::indicator::Phase;
 use crate::locks::MutexExt;
 use crate::tray::refresh_menu;
 use crate::{bindings, config, AppState};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -30,11 +31,14 @@ pub(crate) fn register_binding(
     shortcut: Shortcut,
     dispatch: bindings::Dispatch,
 ) -> Result<(), String> {
+    let down = AtomicBool::new(false);
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, shortcut, event| {
             let action = dispatch.action(shortcut);
             if action == Some(bindings::Action::Dictate) {
-                on_shortcut(app, event.state());
+                if let Some(input) = key_edge(&down, event.state()) {
+                    handle_input(app, input);
+                }
                 return;
             }
             if event.state() != ShortcutState::Pressed {
@@ -182,12 +186,12 @@ pub(crate) fn spawn_fn_listener(app: AppHandle) {
                 if changed != 0 {
                     // A watched modifier toggled. Pressed if any watched bit
                     // is newly down; released when it comes back up.
-                    let shortcut_state = if now & changed != 0 {
-                        ShortcutState::Pressed
+                    let input = if now & changed != 0 {
+                        Input::Press
                     } else {
-                        ShortcutState::Released
+                        Input::Release
                     };
-                    on_shortcut(&app, shortcut_state);
+                    handle_input(&app, input);
                 }
                 None
             },
@@ -209,29 +213,93 @@ pub(crate) fn spawn_fn_listener(app: AppHandle) {
     });
 }
 
-/// Menu action: switch the Whisper model. Downloads it if needed and swaps
-/// the engine in the background; on failure the previous model stays active.
-pub(crate) fn on_shortcut(app: &AppHandle, state_event: ShortcutState) {
-    let state = app.state::<AppState>();
-    let hold_mode = state.cfg.lock_recover().hotkey_mode == "hold";
-    let recording = state.recording.load(Ordering::SeqCst);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Input {
+    Press,
+    Release,
+    Click(u64),
+}
 
-    match state_event {
-        ShortcutState::Pressed => {
-            if hold_mode {
-                if !recording {
-                    start_recording(app);
-                }
-            } else if recording {
-                stop_and_transcribe(app);
-            } else {
-                start_recording(app);
-            }
+// Each accelerator has its own latch. flagsChanged already emits edges.
+fn key_edge(down: &AtomicBool, event: ShortcutState) -> Option<Input> {
+    let pressed = event == ShortcutState::Pressed;
+    (down.swap(pressed, Ordering::Relaxed) != pressed).then_some(if pressed {
+        Input::Press
+    } else {
+        Input::Release
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Start,
+    Stop,
+    Ignore,
+}
+
+fn decide(phase: Phase, input: Input) -> Action {
+    match (phase, input) {
+        (Phase::Idle, Input::Press) => Action::Start,
+        (Phase::Hold, Input::Release) | (Phase::Recording { .. }, Input::Press) => Action::Stop,
+        (Phase::Recording { id }, Input::Click(clicked)) if id == clicked => Action::Stop,
+        _ => Action::Ignore,
+    }
+}
+
+pub(crate) fn handle_input(app: &AppHandle, input: Input) {
+    // Stop according to the mode at key-down, even after a settings change.
+    let phase = *app.state::<AppState>().phase.lock_recover();
+    match decide(phase, input) {
+        Action::Start => start_recording(app),
+        Action::Stop => stop_and_transcribe(app, phase),
+        Action::Ignore => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+    use Input::*;
+
+    #[test]
+    fn tap_starts_once_ignores_release_and_stops_on_next_press() {
+        let down = AtomicBool::new(false);
+        let edge = |event| key_edge(&down, event);
+        assert_eq!(
+            decide(Phase::Idle, edge(ShortcutState::Pressed).unwrap()),
+            Start
+        );
+        let recording = Phase::started(5, "toggle");
+        assert_eq!(edge(ShortcutState::Pressed), None);
+        assert_eq!(
+            decide(recording, edge(ShortcutState::Released).unwrap()),
+            Ignore
+        );
+        assert_eq!(
+            decide(recording, edge(ShortcutState::Pressed).unwrap()),
+            Stop
+        );
+        assert_eq!(edge(ShortcutState::Pressed), None);
+        for input in [Press, Release, Click(5)] {
+            assert_eq!(decide(Phase::Transcribing { id: 5 }, input), Ignore);
         }
-        ShortcutState::Released => {
-            if hold_mode && recording {
-                stop_and_transcribe(app);
-            }
-        }
+    }
+
+    #[test]
+    fn click_only_stops_its_own_tap_session() {
+        assert_eq!(decide(Phase::Idle, Click(1)), Ignore);
+        assert_eq!(decide(Phase::started(1, "toggle"), Click(1)), Stop);
+        assert_eq!(decide(Phase::started(2, "toggle"), Click(1)), Ignore);
+    }
+
+    #[test]
+    fn hold_starts_on_press_and_only_stops_on_release() {
+        assert_eq!(decide(Phase::Idle, Press), Start);
+        let hold = Phase::started(3, "hold");
+        assert_eq!(decide(hold, Press), Ignore);
+        assert_eq!(decide(hold, Click(3)), Ignore);
+        assert_eq!(decide(hold, Release), Stop);
+        assert_eq!(decide(Phase::Idle, Release), Ignore);
     }
 }

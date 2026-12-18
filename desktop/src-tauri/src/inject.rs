@@ -164,7 +164,7 @@ fn validate_keystrokes(backend: &impl Backend, pid: i32) -> Result<(), String> {
     Ok(())
 }
 
-fn flatten_newlines(text: &str) -> String {
+pub(crate) fn flatten_newlines(text: &str) -> String {
     // Collapse each run of line separators (including CRLF/blank paragraphs) to
     // one space. Other spacing and Unicode remain intact. Control characters are
     // also neutralized so a literal transcript cannot send terminal controls.

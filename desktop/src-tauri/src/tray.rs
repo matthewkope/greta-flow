@@ -343,6 +343,12 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         crate::meeting_cmds::open_window(app);
         return;
     }
+    if let Some(mode) = id.strip_prefix("hotkey-mode-") {
+        if let Err(error) = crate::commands::menu_set_hotkey_mode(app.clone(), mode.into()) {
+            log::warn!("{error}");
+        }
+        return;
+    }
     if id == "add-hotkey" {
         open_hotkey_window(app);
         return;

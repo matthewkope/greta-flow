@@ -160,9 +160,9 @@ until a model is ready). To get going:
 2. **Grant permissions** under System Settings ▸ Privacy & Security — the setup
    window has a button for each: **Microphone** (to hear you), **Accessibility**
    (to type the text), and **Input Monitoring** (to detect the Fn key).
-3. **Dictate:** click into any text field, **hold the 🌐 Globe/Fn key** (the
-   default) — Greta switches to her recording badge while she listens — then
-   **let go**; your words type out where the cursor is.
+3. Click into a text field and **tap 🌐 Globe/Fn** to start dictating.
+   Tap again to stop. Greta inserts the finished paragraph at the original
+   cursor. In hold mode, press and hold the key, then release it to finish.
 
 You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 
@@ -171,7 +171,7 @@ You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 | white Greta | idle, ready |
 | with ! | no model yet — open the setup guide / Model menu |
 | with ↓ | downloading a model |
-| **black badge** (+ macOS orange mic) | recording — release the key to finish |
+| **black badge** (+ macOS orange mic) | recording — tap again to finish, or release in hold mode |
 | with ✕ | model failed to load (check the log) |
 
 The macOS **orange microphone** indicator that appears while recording is the
@@ -187,7 +187,7 @@ hidden.
   "model": "parakeet-tdt-0.6b-v2",
   "language": "en",
   "shortcuts": ["Fn"],
-  "hotkey_mode": "hold",
+  "hotkey_mode": "toggle",
   "pause_punctuation_ms": 700,
   "remove_fillers": true,
   "auto_lists": true,
@@ -208,7 +208,11 @@ hidden.
   `large-v3-turbo-q5_0` (~547 MB), `large-v3-turbo` (~1.6 GB),
   `small` (~466 MB), `base` (~142 MB) — or an absolute path to a local
   `.bin`/`.gguf` model file (also selectable via **Model ▸ Model from File…**)
-- `hotkey_mode`: `"hold"` (push-to-talk — records while held, default) or `"toggle"` (tap to start/stop)
+- `hotkey_mode` defaults to `"toggle"`. **Recording continues after key release**
+  until the next press. Earlier desktop versions saved `"hold"` automatically.
+  The first launch migrates those desktop settings to `"toggle"`, including
+  any manual hold choice in a full legacy desktop file. Set `"hold"` after
+  upgrading to record only while the key is down.
 - `shortcuts`: up to **3** push-to-talk hotkeys; the default is the **Fn / 🌐
   Globe** key (`"Fn"`). Each is a [Tauri accelerator](https://v2.tauri.app/learn/global-shortcut/)
   like `"Cmd+Shift+D"`, except `"Fn"` which is the special Globe key. Add, change
@@ -260,7 +264,7 @@ rename still needs the real upgrade validation described above.
 
 By default macOS binds the **🌐 Globe (Fn)** key to its own **Dictation**
 feature, which intercepts the key and pops up Apple's dictation bubble — so
-Greta never sees the press. If holding Fn does nothing (or a macOS dictation
+Greta never sees the press. If pressing Fn does nothing (or a macOS dictation
 popup appears), turn Apple's Dictation off and free the key:
 
 - **System Settings ▸ Keyboard ▸ Dictation** → **Off**

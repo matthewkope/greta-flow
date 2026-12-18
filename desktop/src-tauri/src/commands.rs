@@ -18,10 +18,11 @@ pub(crate) fn cancel_dictation(app: AppHandle) {
     {
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
         sessions.cancel();
-        if state.recording.swap(false, Ordering::SeqCst) {
+        if std::mem::take(&mut *state.phase.lock_recover()).recording() {
             let _ = state.recorder.stop_async();
         }
     }
+    crate::indicator::publish(&app);
     if !state.meeting.is_active() {
         set_tray_state(&app, TrayState::Idle);
     }
@@ -41,7 +42,7 @@ pub(crate) fn retry_dictation(app: AppHandle) -> Result<(), String> {
     if state.meeting.is_active() {
         return Err("Dictation is unavailable while a meeting is recording".into());
     }
-    if state.recording.load(Ordering::SeqCst) || state.processing.swap(true, Ordering::SeqCst) {
+    if state.is_recording() || state.processing.swap(true, Ordering::SeqCst) {
         return Err("Dictation is busy".into());
     }
     let retry = state
@@ -100,6 +101,7 @@ pub(crate) struct MenuState {
     custom_model: Option<String>,
     /// Active push-to-talk shortcuts, in order (first is the default Fn).
     shortcuts: Vec<String>,
+    hotkey_mode: String,
     /// Whether another shortcut can still be added (fewer than MAX_SHORTCUTS).
     can_add_shortcut: bool,
     recent: Vec<String>,
@@ -150,8 +152,18 @@ pub(crate) fn menu_state(app: AppHandle) -> MenuState {
         custom_model,
         can_add_shortcut: shortcuts.len() < MAX_SHORTCUTS,
         shortcuts,
+        hotkey_mode,
         recent,
     }
+}
+
+#[tauri::command]
+pub(crate) fn menu_set_hotkey_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let result = state.cfg.lock_recover().set_hotkey_mode(&mode);
+    // Restore the checkmarks from live state even if persistence failed.
+    refresh_menu(&app);
+    result
 }
 
 #[tauri::command]
@@ -194,7 +206,7 @@ pub(crate) fn prime_microphone(app: AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
         // Never interrupt a meeting or dictation that owns the microphone.
-        if state.meeting.is_active() || state.recording.load(Ordering::SeqCst) {
+        if state.meeting.is_active() || state.is_recording() {
             return;
         }
         state.recorder.start();
