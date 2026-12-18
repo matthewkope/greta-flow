@@ -1,0 +1,42 @@
+GFLOW-1 / PR #20 at 6e209e9: evidence measurements (isolated test build, Greta Flow 0.5.0, bundle id com.matthewkope.gretchenflow.test)
+
+Setup
+- Test build: cargo tauri build --debug --features test-build --config tauri.pr.conf.json --bundles app
+  (productName "Greta Flow", version 0.5.0, identifier com.matthewkope.gretchenflow.test).
+- The test build ran with its own HOME folder, so its config and history were separate from the installed app and from a parallel evidence run.
+- Hotkey: Alt+Shift+F7 (tap). Alt+Shift+J was added for the hold test. Ctrl+Alt+Shift+F9 could not be used (see "Limits").
+  Keys were sent by System Events. The time of each key-down was read from a listen-only event tap.
+- Speech: macOS `say` through BlackHole 2ch, with neutral sentences and a 2.5 s silence between them. Target: a new, unsaved TextEdit document.
+- Indicator timing: CGWindowList polled every 5 ms for the indicator panel (layer 3, 180x44 pt).
+
+Criterion 2: key-down to indicator on screen, and focus
+  trial      key-down 1797559129.510  indicator appear 1797559129.528  -> 18 ms
+  rec-tap    key-down 1797559207.659  indicator appear 1797559207.666  ->  7 ms
+  rec-click  key-down 1797559255.978  indicator appear 1797559255.991  -> 13 ms
+  (resolution +/- 5 ms; all well under 200 ms)
+  Frontmost app was com.apple.TextEdit before the key, when the indicator appeared, during recording,
+  after stopping with the key, after clicking the indicator, and after insertion (all 3 runs).
+
+Criterion 3: waveform bar heights in indicator captures (2x pixels)
+  during speech   bars 22-52 px  (11-26 pt)
+  during silence  bars  2-4 px   (1-2 pt, the flat 2 px floor)
+
+Criterion 4: stop to indicator hidden
+  stop by shortcut  key-down 1797559223.336 -> panel gone 1797559223.773  (437 ms; "Transcribing..." shown in between)
+  stop by shortcut  key-down 1797559145.003 -> panel gone 1797559145.446  (443 ms)
+  stop by click     click    1797559271.636 -> panel gone 1797559272.195  (559 ms)
+
+Criterion 5: inserted text (each run ends with one pipeline_timing outcome "inserted", route accessibility, AXTextArea)
+  "Gretaflow is a local dictation app, it turns speech into text on this computer. This sentence comes after a short pause, the whole paragraph should arrive in one paste."
+  Four spoken sentences arrived once, as one paragraph at the caret. In the tap runs and the hold run, the document had exactly this text.
+  Focus moved to a second TextEdit window before stopping: nothing was inserted in either window.
+  The log says "Destination or cursor changed; transcript retained for recovery" (outcome "recoverable").
+
+Criterion 6: hold mode (Alt+Shift+J held for 14.0 s)
+  key-down 1797559318.991 -> recording; key-up 1797559332.991 -> stop; same paragraph inserted once.
+  No floating indicator appeared in hold mode (only the main window was on screen).
+
+Criterion 1: persistence
+  legacy {"hotkey_mode":"hold", no hotkey_mode_version} -> first launch rewrote it to "toggle" with hotkey_mode_version 1
+  tray "Hold to talk" -> config "hold" -> restart -> log "mode: hold", Settings shows Hold selected
+  Settings "Tap to start/stop" -> config "toggle" -> restart -> log "mode: toggle", Settings shows Tap selected

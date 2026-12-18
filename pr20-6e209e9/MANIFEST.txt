@@ -1,0 +1,13 @@
+before-settings-0.4.0.png | Installed release 0.4.0, SETTINGS view (before): no Hold/Tap choice | privacy checked
+before-tray-0.4.0.png | Installed release 0.4.0 tray menu (before), Recent rows blacked out | privacy checked
+after-settings-first-launch-migrated-to-tap.png | PR build SETTINGS on first launch with a legacy "hold" config: migrated to Tap to start/stop | privacy checked
+after-tray-mode-submenu.png | PR build tray menu, Dictation Shortcuts submenu with Hold to talk / Tap to start/stop | privacy checked
+after-settings-hold-after-restart.png | PR build SETTINGS after choosing Hold in the tray and restarting: Hold still selected | privacy checked
+after-settings-tap-after-restart.png | PR build SETTINGS after choosing Tap in Settings and restarting: Tap still selected | privacy checked
+indicator-recording-silence-transcribing.png | Indicator captured during speech (moving bars), silence (flat), and after stop (Transcribing...) | privacy checked
+indicator-stop-sequence.png | Indicator frames from the recording at 8 fps: waveform, fade to flat, Transcribing..., hidden | privacy checked
+tap-mode-shortcut-stop.mp4 | 24 s recording: tap shortcut, indicator with live waveform, tap again, Transcribing, paragraph inserted into TextEdit | privacy checked
+tap-mode-shortcut-stop.gif | GIF of tap-mode-shortcut-stop.mp4 (800 px) | privacy checked
+tap-mode-click-stop.mp4 | 24 s recording: tap shortcut, then click the indicator to stop, paragraph inserted | privacy checked
+tap-mode-click-stop.gif | GIF of tap-mode-click-stop.mp4 (800 px) | privacy checked
+measurements.txt | Measured latencies, focus checks, waveform heights, inserted text, persistence steps | privacy checked
