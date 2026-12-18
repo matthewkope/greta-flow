@@ -12,7 +12,19 @@
     }
   },
   "app": {
-    "windows": [],
+    "windows": [{
+      "label": "indicator",
+      "url": "indicator.html",
+      "width": 184,
+      "height": 44,
+      "center": true,
+      "visible": false,
+      "focus": false,
+      "acceptFirstMouse": true,
+      "decorations": false,
+      "resizable": false,
+      "transparent": true
+    }],
     "withGlobalTauri": true,
     "macOSPrivateApi": true,
     "security": {

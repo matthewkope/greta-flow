@@ -70,6 +70,11 @@ pub(crate) fn initialize(app: &AppHandle) -> tauri::Result<()> {
         NSBackingStoreType::Buffered,
         false,
     );
+    if let Some(screen) = host.screen() {
+        let mut origin = host.frame().origin;
+        origin.y = screen.visibleFrame().origin.y + 24.;
+        panel.setFrameOrigin(origin);
+    }
     panel.setFloatingPanel(true);
     panel.setLevel(NSFloatingWindowLevel);
     panel.setBecomesKeyOnlyIfNeeded(true);

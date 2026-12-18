@@ -76,7 +76,11 @@ async function render() {
   }
 
   const hotkeys = document.getElementById("hotkeys");
-  hotkeys.innerHTML = "";
+  hotkeys.replaceChildren(...[["hold", "Hold to talk"], ["toggle", "Tap to start/stop"]]
+    .map(([mode, label]) => row({
+      label, active: s.hotkey_mode === mode,
+      onclick: () => invoke("menu_set_hotkey_mode", { mode }),
+    })));
   const removable = s.shortcuts.length > 1;
   for (const accel of s.shortcuts) {
     const label = accel === "Fn" ? "Fn  (🌐 Globe key)" : accel;

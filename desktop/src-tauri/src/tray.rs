@@ -102,6 +102,8 @@ pub(crate) struct MenuHandles {
     model_custom: CheckMenuItem<tauri::Wry>,
     /// Up to MAX_SHORTCUTS slots, each showing an active shortcut (click to
     /// remove) or "(empty)" when unused.
+    hold: CheckMenuItem<tauri::Wry>,
+    tap: CheckMenuItem<tauri::Wry>,
     hotkey_slots: Vec<MenuItem<tauri::Wry>>,
     hotkey_add: MenuItem<tauri::Wry>,
 }
@@ -167,6 +169,25 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     menu.append(&model_menu)?;
 
     let hotkey_menu = Submenu::with_id(app, "hotkey-menu", "Shortcuts", true)?;
+    let hold = CheckMenuItem::with_id(
+        app,
+        "hotkey-mode-hold",
+        "Hold to talk",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let tap = CheckMenuItem::with_id(
+        app,
+        "hotkey-mode-toggle",
+        "Tap to start/stop",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    hotkey_menu.append(&hold)?;
+    hotkey_menu.append(&tap)?;
+    hotkey_menu.append(&PredefinedMenuItem::separator(app)?)?;
     let mut hotkey_slots = Vec::new();
     for i in 0..MAX_SHORTCUTS {
         let item = MenuItem::with_id(app, format!("hotkey-slot-{i}"), "—", false, None::<&str>)?;
@@ -214,6 +235,8 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
         hist,
         model_items,
         model_custom,
+        hold,
+        tap,
         hotkey_slots,
         hotkey_add,
     })
@@ -266,6 +289,8 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
             }
         }
 
+        let _ = h.hold.set_checked(hotkey_mode == "hold");
+        let _ = h.tap.set_checked(hotkey_mode == "toggle");
         let mut model_listed = false;
         for ((name, label), item) in MODEL_CHOICES.iter().zip(&h.model_items) {
             let checked = *name == current_model;
