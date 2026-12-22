@@ -1,5 +1,6 @@
 //! Tray state and menus.
 use crate::commands::open_models_page;
+use crate::features::{self, Features};
 use crate::hotkey::MAX_SHORTCUTS;
 use crate::locks::MutexExt;
 use crate::setup::{
@@ -42,7 +43,8 @@ pub(crate) const MODEL_CHOICES: &[(&str, &str)] = &[
 ];
 
 /// Tray items that open the main window on a section: (menu id, label).
-/// The id after "open-" is the window's section name.
+/// The id after "open-" is the window's section name. Items for features
+/// that are off in this build are left out; see `window_items`.
 const WINDOW_ITEMS: &[(&str, &str)] = &[
     ("open-home", "Open Greta Flow…"),
     ("open-history", "History…"),
@@ -50,6 +52,15 @@ const WINDOW_ITEMS: &[(&str, &str)] = &[
     ("open-dictionary", "Personal Dictionary…"),
     ("open-spoken", "Spoken Shortcuts…"),
 ];
+
+/// The `WINDOW_ITEMS` whose section belongs to a feature that is on.
+fn window_items(features: Features) -> Vec<(&'static str, &'static str)> {
+    WINDOW_ITEMS
+        .iter()
+        .copied()
+        .filter(|(id, _)| features.view_enabled(id.trim_start_matches("open-")))
+        .collect()
+}
 
 /// Apply a tray state on the main thread (AppKit UI is not thread-safe).
 pub(crate) fn set_tray_state(app: &AppHandle, state: TrayState) {
@@ -246,8 +257,8 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     menu.append(&hold)?;
     menu.append(&tap)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    for (id, label) in WINDOW_ITEMS {
-        menu.append(&MenuItem::with_id(app, *id, *label, true, None::<&str>)?)?;
+    for (id, label) in window_items(features::BUILT) {
+        menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
@@ -447,7 +458,9 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         return;
     }
     if let Some(view) = id.strip_prefix("open-") {
-        open_main_window_at(app, Some(view));
+        if features::BUILT.view_enabled(view) {
+            open_main_window_at(app, Some(view));
+        }
         return;
     }
     if id == "cycle-model" {
@@ -523,4 +536,74 @@ pub(crate) fn initialize(app: &AppHandle) -> tauri::Result<()> {
     MENU_HANDLES.with(|cell| *cell.borrow_mut() = Some(handles));
     refresh_menu(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_OFF: Features = Features {
+        personal_dictionary: false,
+        spoken_shortcuts: false,
+        meeting_notes: false,
+    };
+
+    #[test]
+    fn hidden_features_leave_the_tray_window_items() {
+        assert_eq!(
+            window_items(ALL_OFF),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…")
+            ]
+        );
+        let all_on = Features {
+            personal_dictionary: true,
+            spoken_shortcuts: true,
+            meeting_notes: true,
+        };
+        assert_eq!(window_items(all_on), WINDOW_ITEMS);
+        assert_eq!(
+            window_items(Features {
+                meeting_notes: true,
+                ..ALL_OFF
+            }),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…"),
+                ("open-meetings", "Meeting Notes…"),
+            ]
+        );
+        assert_eq!(
+            window_items(Features {
+                spoken_shortcuts: true,
+                ..ALL_OFF
+            }),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…"),
+                ("open-spoken", "Spoken Shortcuts…"),
+            ]
+        );
+    }
+
+    #[test]
+    fn this_build_shows_meeting_notes_only_with_its_flag() {
+        let ids: Vec<_> = window_items(features::BUILT)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            ids.contains(&"open-meetings"),
+            cfg!(feature = "meeting-notes")
+        );
+        assert_eq!(
+            ids.contains(&"open-dictionary"),
+            cfg!(feature = "personal-dictionary")
+        );
+        assert_eq!(
+            ids.contains(&"open-spoken"),
+            cfg!(feature = "spoken-shortcuts")
+        );
+    }
 }

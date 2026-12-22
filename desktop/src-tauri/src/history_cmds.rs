@@ -36,7 +36,16 @@ pub(crate) fn history_set_keep_all(
 
 #[tauri::command(async)]
 pub(crate) fn history_query(query: Query) -> Result<Page, String> {
-    history::query(query)
+    history::query(only_visible_kinds(query, crate::features::MEETING_NOTES))
+}
+
+/// While meeting notes are off, history lists dictations only; saved meetings
+/// stay on disk untouched.
+fn only_visible_kinds(mut query: Query, meeting_notes: bool) -> Query {
+    if !meeting_notes {
+        query.kind = Some(history::Kind::Dictation);
+    }
+    query
 }
 
 /// `tz_offset_min`: minutes east of UTC (JavaScript: `-new Date().getTimezoneOffset()`).
@@ -113,5 +122,26 @@ pub(crate) fn open_history_window(app: AppHandle) {
             let _ = window.set_focus();
         }
         Err(e) => log::error!("couldn't open history window: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::Kind;
+
+    #[test]
+    fn hidden_meeting_notes_limit_history_to_dictations() {
+        for kind in [None, Some(Kind::Dictation), Some(Kind::Meeting)] {
+            let query = Query {
+                kind,
+                ..Query::default()
+            };
+            assert_eq!(
+                only_visible_kinds(query.clone(), false).kind,
+                Some(Kind::Dictation)
+            );
+            assert_eq!(only_visible_kinds(query, true).kind, kind);
+        }
     }
 }

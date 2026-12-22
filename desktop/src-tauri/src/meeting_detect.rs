@@ -343,7 +343,8 @@ pub(crate) fn meeting_detect_set(
     app: AppHandle,
     enabled: bool,
     in_app_prompt: Option<bool>,
-) -> DetectState {
+) -> Result<DetectState, String> {
+    crate::features::require_meeting_notes()?;
     let next = update(&app, |c| {
         c.enabled = enabled;
         if let Some(v) = in_app_prompt {
@@ -355,7 +356,7 @@ pub(crate) fn meeting_detect_set(
         notify::install();
         notify::request_authorization();
     }
-    meeting_detect_state()
+    Ok(meeting_detect_state())
 }
 
 #[tauri::command]
@@ -364,6 +365,7 @@ pub(crate) fn meeting_detect_never(
     bundle: String,
     never: bool,
 ) -> Result<DetectState, String> {
+    crate::features::require_meeting_notes()?;
     let Some(id) = APPS.iter().map(|(id, _)| *id).find(|id| *id == bundle) else {
         return Err("Unknown app.".into());
     };

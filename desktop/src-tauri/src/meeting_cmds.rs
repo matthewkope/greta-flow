@@ -20,6 +20,7 @@ pub(crate) fn meeting_state(app: AppHandle) -> StateView {
 /// refused while a meeting is active.
 #[tauri::command(async)]
 pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     let mode = SourceMode::parse(source.as_deref())?;
     let state = app.state::<AppState>();
     if !state.engine_ready.load(Ordering::SeqCst) {
@@ -141,6 +142,7 @@ pub(crate) fn meeting_get(id: String) -> Result<Option<MeetingRecord>, String> {
 
 #[tauri::command]
 pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     if app.state::<AppState>().meeting.view().id.as_deref() == Some(id.as_str()) {
         return Err("Stop the meeting before deleting it.".into());
     }
@@ -151,6 +153,7 @@ pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
 /// main thread like other pasteboard writes.
 #[tauri::command]
 pub(crate) fn meeting_copy(id: String) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     let record = Store::default_store()
@@ -176,6 +179,7 @@ pub(crate) async fn meeting_summarize(
     app: AppHandle,
     id: String,
 ) -> Result<meeting_notes::MeetingSummary, String> {
+    crate::features::require_meeting_notes()?;
     tauri::async_runtime::spawn_blocking(move || summarize_blocking(&app, &id))
         .await
         .map_err(|e| e.to_string())?
@@ -270,6 +274,7 @@ pub(crate) fn summary_model_set_path(
     app: AppHandle,
     path: String,
 ) -> Result<crate::summary::SummaryModelInfo, String> {
+    crate::features::require_meeting_notes()?;
     let info = crate::summary::validate_model_dir(std::path::Path::new(path.trim()))?;
     save_summary_model(&app, info.path.clone());
     Ok(info)
@@ -278,6 +283,7 @@ pub(crate) fn summary_model_set_path(
 /// Download the pinned summary model. Only called on an explicit click.
 #[tauri::command]
 pub(crate) async fn summary_model_download(app: AppHandle) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     crate::summary::begin_download()?;
     let result = tauri::async_runtime::spawn_blocking(|| {
         crate::summary::download_pinned(&crate::summary::default_model_dir())
@@ -302,6 +308,9 @@ pub(crate) fn meeting_open_window(app: AppHandle) {
 }
 
 pub(crate) fn open_window(app: &AppHandle) {
+    if !crate::features::MEETING_NOTES {
+        return;
+    }
     crate::setup::activate_app();
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.show();

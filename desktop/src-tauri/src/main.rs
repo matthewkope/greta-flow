@@ -13,6 +13,7 @@ mod clipboard;
 mod config;
 mod dictionary;
 mod engine;
+mod features;
 mod history;
 mod history_cmds;
 mod inject;
@@ -109,6 +110,7 @@ fn main() {
             setup_status::setup_save_step,
             setup_status::setup_relaunch,
             practice::setup_practice_armed,
+            features::app_features,
             commands::apply_custom_hotkey,
             commands::cancel_custom_hotkey,
             commands::open_models_page,
@@ -198,13 +200,17 @@ fn main() {
         .setup(move |app| {
             use locks::MutexExt;
             use tauri::Manager;
-            let prompt = app
-                .state::<AppState>()
-                .cfg
-                .lock_recover()
-                .meeting_prompt
-                .clone();
-            meeting_detect::spawn(app.handle(), prompt);
+            // Meeting detection (and its notification permission) exists only
+            // when meeting notes are built in.
+            if features::MEETING_NOTES {
+                let prompt = app
+                    .state::<AppState>()
+                    .cfg
+                    .lock_recover()
+                    .meeting_prompt
+                    .clone();
+                meeting_detect::spawn(app.handle(), prompt);
+            }
             setup::initialize(app, startup_plan)
         })
         .build(tauri::generate_context!());
