@@ -993,7 +993,7 @@ impl Backend for Mac {
         crate::clipboard::restore(lease, saved)
     }
     fn post_paste(&self, pid: i32, key: u16) -> Result<(), String> {
-        crate::clipboard::post_paste(pid, key, || {
+        crate::clipboard::post_paste(key, || {
             !self.input_held() && !self.secure_input() && self.frontmost_pid() == Some(pid)
         })
     }

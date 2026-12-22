@@ -104,14 +104,13 @@ its own storage and permissions.
    temporary directory and serves the fixture on two loopback ports. Open
    the printed URL in Safari and a Chromium browser. Stop the server
    with Control-C when done.
-2. Run the test bundle's executable with `GRETA_TEST_PASTE=pid` for
-   process-targeted posting and separately with `GRETA_TEST_PASTE=hid` for
-   HID event posting. Restart between methods. Each dictation uses only one
-   method. The ordinary build ignores the override and currently uses
-   process-targeted posting. Record which method passes before finalizing
-   the shipping choice.
-3. For each browser and method, reload and dictate a short phrase once in
-   each of the six empty fields. Record browser version, method, visible
+2. Run the test bundle. Greta posts the Command-V pair at the HID event
+   tap, so it reaches the frontmost app; the frontmost-app check runs
+   immediately before posting. HID was chosen after a live check on
+   2026-12-22: process-targeted posting pasted nowhere, while HID pasted in
+   a terminal and in several browser text fields. There is no override.
+3. For each browser, reload and dictate a short phrase once in
+   each of the six empty fields. Record browser version, visible
    value, paste and input counts and any Return events. Expect one copy,
    one paste and input, zero Returns. Verify the Preact state readout updates
    once to the same value. The shadow field and second-origin iframe report

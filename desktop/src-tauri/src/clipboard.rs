@@ -421,12 +421,23 @@ pub(crate) fn paste_key() -> Option<u16> {
     }
 }
 
-/// Post exactly one Command+key down/up pair to `pid`. Both events are created
-/// before either is posted, so an error means nothing was sent.
-pub(crate) fn post_paste(
-    pid: i32,
+/// Post exactly one Command+key down/up pair at the HID event tap, so it goes
+/// to whatever app is frontmost. The caller's `still_safe` check (same
+/// frontmost app, keys released, no secure input) runs immediately before
+/// posting. Both events are created first, so an error means nothing was sent.
+///
+/// HID was chosen from the live check: process-targeted posting
+/// (`post_to_pid`) reached no destination, while HID posting pasted in a
+/// terminal and in browser text fields.
+pub(crate) fn post_paste(key: u16, still_safe: impl FnOnce() -> bool) -> Result<(), String> {
+    use core_graphics::event::CGEventTapLocation;
+    post_chord(key, still_safe, |event| event.post(CGEventTapLocation::HID))
+}
+
+fn post_chord(
     key: u16,
     still_safe: impl FnOnce() -> bool,
+    mut post: impl FnMut(&CGEvent),
 ) -> Result<(), String> {
     let error = || "Cannot create paste event; transcript retained for recovery".to_string();
     let source = CGEventSource::new(CGEventSourceStateID::Private).map_err(|_| error())?;
@@ -435,21 +446,11 @@ pub(crate) fn post_paste(
     for event in [&down, &up] {
         event.set_flags(CGEventFlags::CGEventFlagCommand);
     }
-    // Evidence builds can compare methods on separate dictations. Never
-    // switch methods on a retry or expose the override in a release build.
-    let hid =
-        cfg!(feature = "test-build") && std::env::var("GRETA_TEST_PASTE").as_deref() == Ok("hid");
     if !still_safe() {
         return Err("Destination or key state changed before paste".into());
     }
-    if hid {
-        use core_graphics::event::CGEventTapLocation;
-        down.post(CGEventTapLocation::HID);
-        up.post(CGEventTapLocation::HID);
-    } else {
-        down.post_to_pid(pid);
-        up.post_to_pid(pid);
-    }
+    post(&down);
+    post(&up);
     Ok(())
 }
 
@@ -618,6 +619,32 @@ mod tests {
             }
         )
         .is_none());
+    }
+
+    #[test]
+    fn paste_posts_one_command_chord_only_when_still_safe() {
+        use core_graphics::event::EventField;
+        const V: u16 = 9;
+        let mut posted = Vec::new();
+        let refused = post_chord(V, || false, |e| posted.push(e.clone()));
+        assert!(refused.is_err());
+        assert!(posted.is_empty());
+
+        post_chord(V, || true, |e| posted.push(e.clone())).unwrap();
+        let keys: Vec<_> = posted
+            .iter()
+            .map(|e| {
+                assert!(e.get_flags().contains(CGEventFlags::CGEventFlagCommand));
+                e.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
+            })
+            .collect();
+        assert_eq!(keys, [i64::from(V), i64::from(V)]);
+        use core_graphics::event::CGEventType;
+        let types: Vec<_> = posted.iter().map(|e| e.get_type() as u32).collect();
+        assert_eq!(
+            types,
+            [CGEventType::KeyDown as u32, CGEventType::KeyUp as u32]
+        );
     }
 
     #[test]
