@@ -1,0 +1,158 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Greta Flow History</title>
+    <style>
+      @font-face {
+        font-family: "PixelOperator";
+        src: url("fonts/PixelOperator.ttf") format("truetype");
+        font-weight: normal;
+      }
+      @font-face {
+        font-family: "PixelOperator";
+        src: url("fonts/PixelOperator-Bold.ttf") format("truetype");
+        font-weight: bold;
+      }
+      :root {
+        --bg: #000;
+        --fg: #fff;
+        --dim: #9a9a9a;
+        --accent: #8be9ff;
+        --good: #9bff9b;
+        --warm: #ffd23f;
+        --bar: #8be9ff;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0; height: 100%; width: 100%;
+        background: var(--bg);
+        overflow: hidden;
+      }
+      .titlebar {
+        position: fixed; top: 0; left: 0; right: 0; height: 40px;
+        background: var(--bg);
+      }
+      .frame {
+        position: fixed; top: 40px; left: 0; right: 0; bottom: 0;
+        background: var(--bg); color: var(--fg);
+        font-family: "PixelOperator", monospace;
+        font-size: 15px; line-height: 1.45;
+        -webkit-font-smoothing: none;
+        display: flex; flex-direction: column;
+        overflow: hidden;
+        border: 4px solid var(--fg); border-radius: 8px;
+        box-shadow: inset 0 0 0 2px #000, inset 0 0 0 3px var(--fg);
+      }
+      .scroll { flex: 1; overflow-y: auto; padding: 14px 16px 16px; min-width: 0; }
+      .scroll::-webkit-scrollbar { width: 8px; }
+      .scroll::-webkit-scrollbar-thumb { background: var(--fg); border-radius: 4px; }
+      h1 { font-size: 15px; letter-spacing: 2px; margin: 0 0 10px; }
+      h2 { font-size: 13px; font-weight: bold; margin: 16px 0 6px; color: var(--accent); }
+      .tiles {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+        gap: 8px;
+      }
+      .tile {
+        border: 2px solid var(--fg); border-radius: 4px;
+        padding: 6px 8px; min-width: 0;
+      }
+      .tile .v { font-size: 22px; font-weight: bold; line-height: 1.1; }
+      .tile .k { font-size: 13px; color: var(--dim); text-transform: uppercase; letter-spacing: 1px; }
+      .tile.hot .v { color: var(--warm); }
+      .tile.good .v { color: var(--good); }
+      .note { font-size: 13px; color: var(--dim); margin-top: 6px; }
+      .chart {
+        display: grid; grid-template-columns: repeat(30, minmax(0, 1fr));
+        align-items: end; gap: 2px; height: 64px;
+        border-bottom: 2px solid var(--fg); padding-bottom: 2px;
+      }
+      .chart .b { background: var(--bar); min-height: 0; }
+      .chart .b.zero { background: #333; height: 2px; }
+      .chart .b.today { background: var(--warm); }
+      .axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); }
+      .controls { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+      input[type=search], select {
+        font: inherit; color: var(--fg); background: #000;
+        border: 2px solid var(--fg); border-radius: 4px; padding: 4px 6px;
+        min-width: 0;
+      }
+      input[type=search] { flex: 1 1 160px; }
+      .btn {
+        cursor: pointer; user-select: none; -webkit-user-select: none;
+        padding: 5px 8px; font: inherit; font-size: 13px; font-weight: bold;
+        letter-spacing: 1px; text-transform: uppercase;
+        color: var(--fg); background: #000;
+        border: 2px solid var(--fg); border-radius: 4px;
+      }
+      .btn:hover { background: var(--fg); color: #000; }
+      .btn[disabled] { opacity: 0.4; cursor: default; }
+      .btn[disabled]:hover { background: #000; color: var(--fg); }
+      .entry { border-top: 1px dashed #555; padding: 8px 2px; }
+      .entry .meta {
+        display: flex; flex-wrap: wrap; gap: 4px 10px;
+        font-size: 13px; color: var(--dim);
+      }
+      .entry .meta .when { color: var(--accent); }
+      .entry .text { white-space: pre-wrap; word-break: break-word; margin-top: 3px; user-select: text; -webkit-user-select: text; }
+      .entry .segs { margin: 4px 0 0; padding: 0; list-style: none; }
+      .entry .segs li { font-size: 13px; word-break: break-word; }
+      .entry .segs .at { color: var(--accent); margin-right: 6px; }
+      .entry .copy { cursor: pointer; color: #ff9b6b; }
+      .day { margin: 14px 0 2px; font-size: 13px; font-weight: bold; color: var(--warm); }
+      .empty { color: var(--dim); padding: 8px 2px; }
+      .footer {
+        padding: 10px 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+        border-top: 3px solid var(--fg); background: #000;
+      }
+      .footer .status { flex: 1 1 100%; font-size: 12px; color: var(--good); word-break: break-all; min-width: 0; }
+      .footer .status.err { color: #ff8a8a; }
+      .count { font-size: 13px; color: var(--dim); margin: 2px 0 4px; }
+    </style>
+  </head>
+  <body>
+    <div class="titlebar" data-tauri-drag-region></div>
+    <div class="frame">
+      <div class="scroll" id="scroll">
+        <h1>HISTORY &amp; STATS</h1>
+        <div class="tiles" id="tiles"></div>
+        <div class="note" id="wpm-note"></div>
+
+        <h2>LAST 30 DAYS · WORDS</h2>
+        <div class="chart" id="chart" role="img" aria-label="Words per day, last 30 days"></div>
+        <div class="axis"><span id="axis-start"></span><span>today</span></div>
+
+        <h2>ALL ENTRIES</h2>
+        <div class="controls">
+          <input type="search" id="search" placeholder="search text…" aria-label="Search history" />
+          <select id="kind" aria-label="Entry kind">
+            <option value="">all</option>
+            <option value="dictation">dictation</option>
+            <option value="meeting">meeting</option>
+          </select>
+        </div>
+        <div class="count" id="count"></div>
+        <div id="entries"></div>
+        <div class="controls"><button class="btn" id="more" type="button">load more</button></div>
+        <div class="note">
+          <label id="keep-all-label"><input type="checkbox" id="keep-all" /> Keep all history</label>
+          <span id="retention"></span>
+          <div id="keep-all-warning">Turning this off keeps only the newest 200 entries and deletes older ones.</div>
+          <div id="limit-confirm" hidden>
+            Delete entries beyond the newest 200?
+            <button class="btn" id="limit-yes" type="button">delete older</button>
+            <button class="btn" id="limit-no" type="button">cancel</button>
+          </div>
+        </div>
+      </div>
+      <div class="footer">
+        <button class="btn" id="export-json" type="button">export json</button>
+        <button class="btn" id="export-md" type="button">export markdown</button>
+        <button class="btn" id="reveal" type="button" disabled>show in finder</button>
+        <div class="status" id="export-status"></div>
+      </div>
+    </div>
+    <script src="history.js"></script>
+  </body>
+</html>

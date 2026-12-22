@@ -184,8 +184,6 @@
           "Downloads mlx-community/Qwen3-4B-Instruct-2507-4bit (pinned revision, hash-checked) from Hugging Face. Summaries then run entirely on this Mac."));
       }
       box.append(actions);
-      box.append(el("p", "gm-note",
-        "Note: this summarizer has not yet been run against the real model on this machine; treat results as unverified."));
       return box;
     }
 

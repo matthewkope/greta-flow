@@ -11,12 +11,16 @@
 #![allow(dead_code)]
 #[path = "../src/audio.rs"]
 mod audio;
+#[path = "../src/clipboard.rs"]
+mod clipboard;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/dictionary.rs"]
 mod dictionary;
 #[path = "../src/engine.rs"]
 mod engine;
+#[path = "../src/features.rs"]
+mod features;
 #[path = "../src/history.rs"]
 mod history;
 #[path = "../src/inject.rs"]
@@ -39,6 +43,8 @@ mod parakeet;
 mod profile;
 #[path = "../src/session.rs"]
 mod session;
+#[path = "../src/stats.rs"]
+mod stats;
 #[path = "../src/streaming.rs"]
 mod streaming;
 #[path = "../src/summary.rs"]

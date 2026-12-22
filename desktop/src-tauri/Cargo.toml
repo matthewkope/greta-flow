@@ -1,6 +1,6 @@
 [package]
 name = "gretchen-flow"
-version = "0.4.0"
+version = "0.6.0"
 description = "Push-to-talk voice dictation: press a hotkey, speak, and your words appear wherever your cursor is."
 authors = ["Matthew Kope"]
 license = "MIT"
@@ -8,6 +8,18 @@ edition = "2021"
 
 [features]
 test-build = []
+# Isolated build of the compatibility paste experiment; see docs/COMPATIBILITY_PASTE.md.
+compatpaste-build = []
+# Hidden features (see src/features.rs). Their code stays in the app but is off
+# unless the build enables it, e.g. `cargo build --features meeting-notes`.
+# While off, the menus don't show them and they do nothing in the background.
+# Personal dictionary: DICTIONARY tab and its spelling corrections.
+personal-dictionary = []
+# Spoken shortcuts: SHORTCUTS (spoken) tab and its phrase expansions.
+spoken-shortcuts = []
+# Meeting notes: MEETINGS tab, tray "Meeting Notes…", meeting prompt,
+# system-audio capture and the summary model.
+meeting-notes = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -18,8 +30,9 @@ tauri-plugin-global-shortcut = "2"
 cpal = "0.15"
 whisper-rs = { version = "0.14", features = ["metal"] }
 enigo = "0.5"
-core-graphics = { version = "0.24", features = ["elcapitan"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
 core-foundation = "0.10"
+coreaudio-sys = { version = "=0.2.18", default-features = false, features = ["core_audio"] }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"

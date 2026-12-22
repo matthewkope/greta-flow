@@ -47,14 +47,9 @@ pub fn is_valid_model_name(name: &str) -> bool {
 
 pub fn model_path(name: &str) -> PathBuf {
     if name == crate::config::DEFAULT_MODEL {
-        return dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".cache/gretchen-flow/models/parakeet-tdt-0.6b-v2-coreml");
+        return crate::config::models_dir().join("parakeet-tdt-0.6b-v2-coreml");
     }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cache/gretchen-flow/models")
-        .join(format!("ggml-{name}.bin"))
+    crate::config::models_dir().join(format!("ggml-{name}.bin"))
 }
 
 /// Ensure the Whisper model is available locally. Absolute paths are used

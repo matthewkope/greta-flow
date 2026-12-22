@@ -69,7 +69,7 @@ window.addEventListener("keyup", (e) => {
   accel = mod;
   combo.textContent = SYMBOLS[mod];
   save.disabled = false;
-  note.textContent = `${SYMBOLS[mod]} held alone will be push-to-talk — combos using it still work normally`;
+  note.textContent = `${SYMBOLS[mod]} will be your dictation shortcut`;
 });
 
 save.onclick = () => {
@@ -95,6 +95,10 @@ invoke("hotkey_replace_target").then((target) => {
   document.getElementById("prompt").textContent =
     "Press a new key or combination to replace " + shown;
   save.textContent = "Save Shortcut";
-  document.getElementById("remove").style.display = "";
+  invoke("menu_state").then(({ hold_shortcuts }) => {
+    if (hold_shortcuts.length > 1 && hold_shortcuts.includes(target)) {
+      document.getElementById("remove").style.display = "";
+    }
+  });
   document.title = "Change Shortcut — Greta Flow";
 });

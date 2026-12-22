@@ -455,14 +455,8 @@ pub fn runtime_status(cfg: &crate::config::Config) -> SummaryRuntimeStatus {
 
 // ---------------------------------------------------------------- download
 
-pub fn models_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cache/gretchen-flow/models")
-}
-
 pub fn default_model_dir() -> PathBuf {
-    models_dir().join(MODEL_DIR_NAME)
+    crate::config::models_dir().join(MODEL_DIR_NAME)
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

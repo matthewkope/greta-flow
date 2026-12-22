@@ -1,8 +1,11 @@
-//! Tray state and menus. Existing labels and presentation are preserved.
+//! Tray state and menus.
 use crate::commands::open_models_page;
+use crate::features::{self, Features};
 use crate::hotkey::MAX_SHORTCUTS;
 use crate::locks::MutexExt;
-use crate::setup::{open_hotkey_window, pick_model_file, reload_config, set_model, show_setup};
+use crate::setup::{
+    open_hotkey_window, open_main_window_at, pick_model_file, reload_config, set_model, show_setup,
+};
 use crate::{config, history, inject, model, AppState};
 use std::sync::atomic::Ordering;
 use tauri::image::Image;
@@ -39,6 +42,26 @@ pub(crate) const MODEL_CHOICES: &[(&str, &str)] = &[
     ("base", "Base — 142 MB, fastest"),
 ];
 
+/// Tray items that open the main window on a section: (menu id, label).
+/// The id after "open-" is the window's section name. Items for features
+/// that are off in this build are left out; see `window_items`.
+const WINDOW_ITEMS: &[(&str, &str)] = &[
+    ("open-home", "Open Greta Flow…"),
+    ("open-history", "History…"),
+    ("open-meetings", "Meeting Notes…"),
+    ("open-dictionary", "Personal Dictionary…"),
+    ("open-spoken", "Spoken Shortcuts…"),
+];
+
+/// The `WINDOW_ITEMS` whose section belongs to a feature that is on.
+fn window_items(features: Features) -> Vec<(&'static str, &'static str)> {
+    WINDOW_ITEMS
+        .iter()
+        .copied()
+        .filter(|(id, _)| features.view_enabled(id.trim_start_matches("open-")))
+        .collect()
+}
+
 /// Apply a tray state on the main thread (AppKit UI is not thread-safe).
 pub(crate) fn set_tray_state(app: &AppHandle, state: TrayState) {
     let handle = app.clone();
@@ -46,25 +69,69 @@ pub(crate) fn set_tray_state(app: &AppHandle, state: TrayState) {
 }
 
 thread_local! {
-    /// Last applied (state, dark) — skip no-op tray updates so an open
+    /// A failed dictation can be copied even when history is disabled.
+    static MISSED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Last applied (state, missed) — skip no-op tray updates so an open
     /// dropdown isn't disturbed by redundant icon/title writes.
     static LAST_TRAY: std::cell::Cell<Option<(TrayState, bool)>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Never activate a window or let a late clipboard callback mark another job.
+pub(crate) fn not_pasted(app: &AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    if state.sessions.lock_repair(|s| s.cancel()).id() == Some(id) {
+        MISSED.set(Some(id));
+        // A meeting or dictation in progress owns the tray; the notice appears
+        // when it returns the tray to idle.
+        if !state.meeting.is_active()
+            && !state.is_recording()
+            && !state.processing.load(Ordering::SeqCst)
+        {
+            set_tray_state_on_main(app, TrayState::Idle);
+        }
+        refresh_menu_on_main(app);
+    }
+}
+
+pub(crate) fn clear_miss(app: &AppHandle, id: u64) {
+    if MISSED.get() == Some(id) {
+        MISSED.set(None);
+        if LAST_TRAY.get() == Some((TrayState::Idle, true)) {
+            set_tray_state_on_main(app, TrayState::Idle);
+        }
+        refresh_menu_on_main(app);
+    }
 }
 
 pub(crate) fn set_tray_state_on_main(app: &AppHandle, state: TrayState) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if LAST_TRAY.with(|c| c.get()) == Some((state, false)) {
+    if let Some(id) = MISSED.get() {
+        if state == TrayState::Recording
+            || app
+                .state::<AppState>()
+                .sessions
+                .lock_repair(|s| s.cancel())
+                .id()
+                != Some(id)
+        {
+            MISSED.set(None);
+            refresh_menu_on_main(app);
+        }
+    }
+    let missed = state == TrayState::Idle && MISSED.get().is_some();
+    if LAST_TRAY.with(|c| c.get()) == Some((state, missed)) {
         return;
     }
-    LAST_TRAY.with(|c| c.set(Some((state, false))));
+    LAST_TRAY.with(|c| c.set(Some((state, missed))));
     let (bytes, title) = match state {
+        TrayState::Idle if missed => (ICON_IDLE, "Not pasted"),
         TrayState::Idle => (ICON_IDLE, ""),
         TrayState::Downloading => (ICON_IDLE, "↓"),
         TrayState::Recording => (ICON_RECORDING, ""),
-        TrayState::Transcribing => (ICON_IDLE, ""),
+        TrayState::Transcribing => (ICON_IDLE, "…"),
         TrayState::NeedsModel => (ICON_IDLE, "!"),
         TrayState::Error => (ICON_IDLE, "✕"),
     };
@@ -100,6 +167,8 @@ pub(crate) struct MenuHandles {
     hist: Vec<MenuItem<tauri::Wry>>,
     model_items: Vec<CheckMenuItem<tauri::Wry>>,
     model_custom: CheckMenuItem<tauri::Wry>,
+    hold: Submenu<tauri::Wry>,
+    tap: MenuItem<tauri::Wry>,
     /// Up to MAX_SHORTCUTS slots, each showing an active shortcut (click to
     /// remove) or "(empty)" when unused.
     hotkey_slots: Vec<MenuItem<tauri::Wry>>,
@@ -152,6 +221,13 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     model_menu.append(&PredefinedMenuItem::separator(app)?)?;
     model_menu.append(&MenuItem::with_id(
         app,
+        "cycle-model",
+        "Next Installed Model",
+        true,
+        None::<&str>,
+    )?)?;
+    model_menu.append(&MenuItem::with_id(
+        app,
         "browse-models",
         "Browse Models on Hugging Face…",
         true,
@@ -166,25 +242,26 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     )?)?;
     menu.append(&model_menu)?;
 
-    let hotkey_menu = Submenu::with_id(app, "hotkey-menu", "Shortcuts", true)?;
+    let hold = Submenu::with_id(app, "hold-shortcuts", "Hold to talk", true)?;
+    let tap = MenuItem::with_id(app, "tap-shortcut", "Tap to talk", true, None::<&str>)?;
     let mut hotkey_slots = Vec::new();
     for i in 0..MAX_SHORTCUTS {
         let item = MenuItem::with_id(app, format!("hotkey-slot-{i}"), "—", false, None::<&str>)?;
-        hotkey_menu.append(&item)?;
+        hold.append(&item)?;
         hotkey_slots.push(item);
     }
-    hotkey_menu.append(&PredefinedMenuItem::separator(app)?)?;
-    let hotkey_add = MenuItem::with_id(app, "add-hotkey", "Add Shortcut…", true, None::<&str>)?;
-    hotkey_menu.append(&hotkey_add)?;
-    menu.append(&hotkey_menu)?;
+    hold.append(&PredefinedMenuItem::separator(app)?)?;
+    let hotkey_add =
+        MenuItem::with_id(app, "add-hotkey", "Add Hold Shortcut…", true, None::<&str>)?;
+    hold.append(&hotkey_add)?;
+    menu.append(&hold)?;
+    menu.append(&tap)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    for (id, label) in window_items(features::BUILT) {
+        menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
 
-    menu.append(&MenuItem::with_id(
-        app,
-        "meetings",
-        "Meeting Notes…",
-        true,
-        None::<&str>,
-    )?)?;
     menu.append(&MenuItem::with_id(
         app,
         "setup",
@@ -214,6 +291,8 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
         hist,
         model_items,
         model_custom,
+        hold,
+        tap,
         hotkey_slots,
         hotkey_add,
     })
@@ -228,17 +307,22 @@ pub(crate) fn refresh_menu(app: &AppHandle) {
 pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
     let state = app.state::<AppState>();
     let recent = history::recent(HISTORY_MENU_ITEMS);
-    let shortcuts = state.shortcuts.lock_recover().clone();
     let current_model = state.current_model.lock_recover().clone();
-    let hotkey_mode = state.cfg.lock_recover().hotkey_mode.clone();
+    let (shortcuts, tap_shortcut) = {
+        let cfg = state.cfg.lock_recover();
+        (cfg.shortcuts.clone(), cfg.tap_shortcut.clone())
+    };
     let has_engine = state.engine_ready.load(Ordering::SeqCst);
 
     MENU_HANDLES.with(|handles| {
         let handles = handles.borrow();
         let Some(h) = handles.as_ref() else { return };
 
-        let _ = h.status.set_text(if has_engine {
-            format!("Greta Flow — {} ({hotkey_mode})", shortcuts.join(" / "))
+        let _ = h.status.set_enabled(MISSED.get().is_some());
+        let _ = h.status.set_text(if MISSED.get().is_some() {
+            "Not pasted — copy last dictation".to_string()
+        } else if has_engine {
+            "Greta Flow — Ready".to_string()
         } else {
             "No model — open Model ▸ to download one".to_string()
         });
@@ -266,6 +350,10 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
             }
         }
 
+        let _ = h
+            .hold
+            .set_text(format!("Hold to talk: {}", shortcuts.join(" / ")));
+        let _ = h.tap.set_text(format!("Tap to talk: {tap_shortcut}"));
         let mut model_listed = false;
         for ((name, label), item) in MODEL_CHOICES.iter().zip(&h.model_items) {
             let checked = *name == current_model;
@@ -323,6 +411,22 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
 
 pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     log::info!("menu event: {id}");
+    if id == "status" {
+        if let Some(id) = MISSED.get() {
+            let state = app.state::<AppState>();
+            let mut sessions = state.sessions.lock_repair(|s| s.cancel());
+            let text = sessions
+                .id()
+                .filter(|current| *current == id)
+                .and_then(|_| sessions.recovery());
+            drop(sessions);
+            if let Some(text) = text {
+                crate::history_cmds::history_copy_text(text);
+            }
+            clear_miss(app, id);
+        }
+        return;
+    }
     if id == "quit" {
         app.exit(0);
         return;
@@ -339,12 +443,30 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         show_setup(app);
         return;
     }
-    if id == "meetings" {
-        crate::meeting_cmds::open_window(app);
+    if id == "tap-shortcut" {
+        let accel = app
+            .state::<AppState>()
+            .cfg
+            .lock_recover()
+            .tap_shortcut
+            .clone();
+        crate::commands::menu_change_hotkey(app.clone(), accel);
         return;
     }
     if id == "add-hotkey" {
-        open_hotkey_window(app);
+        crate::commands::menu_record_hotkey(app.clone());
+        return;
+    }
+    if let Some(view) = id.strip_prefix("open-") {
+        if features::BUILT.view_enabled(view) {
+            open_main_window_at(app, Some(view));
+        }
+        return;
+    }
+    if id == "cycle-model" {
+        if let Err(e) = crate::models::models_cycle(app.clone()) {
+            log::warn!("{e}");
+        }
         return;
     }
     if id == "browse-models" {
@@ -362,8 +484,9 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     {
         let accel = app
             .state::<AppState>()
-            .shortcuts
+            .cfg
             .lock_recover()
+            .shortcuts
             .get(idx)
             .cloned();
         if let Some(accel) = accel {
@@ -413,4 +536,74 @@ pub(crate) fn initialize(app: &AppHandle) -> tauri::Result<()> {
     MENU_HANDLES.with(|cell| *cell.borrow_mut() = Some(handles));
     refresh_menu(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_OFF: Features = Features {
+        personal_dictionary: false,
+        spoken_shortcuts: false,
+        meeting_notes: false,
+    };
+
+    #[test]
+    fn hidden_features_leave_the_tray_window_items() {
+        assert_eq!(
+            window_items(ALL_OFF),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…")
+            ]
+        );
+        let all_on = Features {
+            personal_dictionary: true,
+            spoken_shortcuts: true,
+            meeting_notes: true,
+        };
+        assert_eq!(window_items(all_on), WINDOW_ITEMS);
+        assert_eq!(
+            window_items(Features {
+                meeting_notes: true,
+                ..ALL_OFF
+            }),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…"),
+                ("open-meetings", "Meeting Notes…"),
+            ]
+        );
+        assert_eq!(
+            window_items(Features {
+                spoken_shortcuts: true,
+                ..ALL_OFF
+            }),
+            [
+                ("open-home", "Open Greta Flow…"),
+                ("open-history", "History…"),
+                ("open-spoken", "Spoken Shortcuts…"),
+            ]
+        );
+    }
+
+    #[test]
+    fn this_build_shows_meeting_notes_only_with_its_flag() {
+        let ids: Vec<_> = window_items(features::BUILT)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            ids.contains(&"open-meetings"),
+            cfg!(feature = "meeting-notes")
+        );
+        assert_eq!(
+            ids.contains(&"open-dictionary"),
+            cfg!(feature = "personal-dictionary")
+        );
+        assert_eq!(
+            ids.contains(&"open-spoken"),
+            cfg!(feature = "spoken-shortcuts")
+        );
+    }
 }

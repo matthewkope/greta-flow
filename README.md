@@ -4,25 +4,16 @@
 
 Greta Flow is an open-source voice dictation app in the spirit of Wispr Flow:
 a global hotkey starts recording, your speech is transcribed locally with
-Parakeet v2 by default, and the text is typed straight into whatever app has focus — your
-editor, browser, chat, anywhere.
+Parakeet v2 by default, and Greta pastes the result into the app where you
+started recording.
 
 - 👧 **Greta lives in the menu bar** — a white Greta when idle; while recording she shows a black badge, next to macOS's own orange mic indicator
-- 🎙️ **Push-to-talk or toggle** — hold a key to talk, or tap to start/stop; the **Fn / 🌐 Globe** key works as a hotkey, and you can have up to 3 shortcuts
+- 🎙️ **Hold or tap to talk** — use up to three hold shortcuts and a separate tap shortcut at the same time.
 - ✍️ **Speech-aware grammar** — pausing while you speak inserts a period; filler
   words ("um", "uh") are removed automatically
 - 📋 **Spoken lists** — "one, buy milk… two, walk the dog" becomes a real
-  numbered list, typed line by line
-- 📖 **Personal dictionary** — map misheard forms ("Matthew Cope") to the
-  spelling you want ("Matthew Kope"); edit it from the menu's **Words** section
-- 🔤 **Spoken shortcuts** — say a phrase like "my email" and its saved text is
-  typed instead; also edited from **Words**
+  numbered list in history. Paste puts the items on one line
 - 🕘 **History** — recent dictations live in the tray menu; click one to type it again
-- 📝 **Meeting notes** — open **Meeting Notes…** from the menu bar, press Start
-  before a Zoom, Teams, or any other call, and get a timestamped transcript of
-  your microphone and the call's system audio. An optional local Qwen3 model
-  (~2.3 GB download) writes summaries and action items. Meetings are saved privately in
-  `~/Library/Application Support/gretchen-flow/meetings/` and listed in that window.
 - 🔒 **Local-first** — audio never leaves your machine
 - 🎯 **Accurate and lightweight** — Parakeet TDT v2 (~464 MB), with optional Whisper models
   with Metal acceleration on Apple Silicon
@@ -159,24 +150,54 @@ until a model is ready). To get going:
    The Greta icon shows a **↓** while it downloads.
 2. **Grant permissions** under System Settings ▸ Privacy & Security — the setup
    window has a button for each: **Microphone** (to hear you), **Accessibility**
-   (to type the text), and **Input Monitoring** (to detect the Fn key).
-3. **Dictate:** click into any text field, **hold the 🌐 Globe/Fn key** (the
-   default) — Greta switches to her recording badge while she listens — then
-   **let go**; your words type out where the cursor is.
+   (to insert text and swallow stop keys), and **Input Monitoring** (to
+   detect keyboard events).
+3. Click in a text field. Hold **🌐 Globe/Fn** while speaking and release
+   to insert. For hands-free recording, press **Option+Shift+D** once.
+   Stop with the same shortcut, Space, Command, Control, or the waveform's
+   **Stop** button. Greta inserts the tap dictation as one paragraph.
+
+Both modes stay active. In **Settings**, click a shortcut under **Hold to
+talk** or **Tap to talk** to change it. In the menu bar, open **Hold to talk**
+and click a shortcut, or click **Tap to talk**. Changes survive a restart. If
+you already use the default tap shortcut, check **Tap to talk** for the
+alternate binding.
 
 You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 
 | Menu bar (Greta icon) | Meaning |
 |---|---|
 | white Greta | idle, ready |
+| Not pasted | open the tray to copy the last dictation |
 | with ! | no model yet — open the setup guide / Model menu |
 | with ↓ | downloading a model |
-| **black badge** (+ macOS orange mic) | recording — release the key to finish |
+| **black badge** (+ macOS orange mic) | recording — tap again or click Stop (release in hold mode) |
+| with … | transcribing |
 | with ✕ | model failed to load (check the log) |
 
 The macOS **orange microphone** indicator that appears while recording is the
 system's own privacy indicator — it's not part of Greta Flow and can't be
 hidden.
+
+### Paste everywhere
+
+Starting in 0.6.0, Greta uses one **Cmd+V** by default in external apps and
+websites, even without an Accessibility caret. Keep the intended field focused.
+Greta never sends Return or retries. It flattens line breaks to spaces and
+refuses a changed app, known password field or Secure Input.
+
+Greta briefly saves your clipboard in memory. Other apps and clipboard
+managers can read the transcript. Greta restores the previous items after a
+request or a longer delay if nothing requests the text, unless you copied
+something else. A late paste can still pick up restored or newer content.
+If the clipboard is concealed, too large or unsafe to save, Greta leaves it
+alone and uses a safe captured Accessibility or typing target if available.
+Turn off **Settings → Paste everywhere** to use those older routes only.
+
+A request does not confirm insertion. If nobody requests the text or delivery
+is refused, use **Not pasted — copy last dictation** in the menu bar before
+recording again, or **History → Copy** if history is enabled.
+See [clipboard privacy, timing and limits](docs/COMPATIBILITY_PASTE.md).
 
 ### Configuration
 
@@ -187,7 +208,8 @@ hidden.
   "model": "parakeet-tdt-0.6b-v2",
   "language": "en",
   "shortcuts": ["Fn"],
-  "hotkey_mode": "hold",
+  "tap_shortcut": "Alt+Shift+D",
+  "show_recording_indicator": true,
   "pause_punctuation_ms": 700,
   "remove_fillers": true,
   "auto_lists": true,
@@ -208,12 +230,18 @@ hidden.
   `large-v3-turbo-q5_0` (~547 MB), `large-v3-turbo` (~1.6 GB),
   `small` (~466 MB), `base` (~142 MB) — or an absolute path to a local
   `.bin`/`.gguf` model file (also selectable via **Model ▸ Model from File…**)
-- `hotkey_mode`: `"hold"` (push-to-talk — records while held, default) or `"toggle"` (tap to start/stop)
-- `shortcuts`: up to **3** push-to-talk hotkeys; the default is the **Fn / 🌐
+- `tap_shortcut` starts or stops hands-free recording. The default is
+  `"Alt+Shift+D"`. Avoid using a bare hold shortcut as one of its modifiers.
+- `show_recording_indicator` defaults to `true`. Turn off
+  **Show recording indicator** in **Settings**, or set this to `false`, to hide
+  the floating waveform. Greta still shows recording and transcription
+  in the menu bar.
+- `shortcuts` keeps your existing keys as hold shortcuts on upgrade. You
+  can have up to **3** hold shortcuts. The default is the **Fn / 🌐
   Globe** key (`"Fn"`). Each is a [Tauri accelerator](https://v2.tauri.app/learn/global-shortcut/)
   like `"Cmd+Shift+D"`, except `"Fn"` which is the special Globe key. Add, change
   (click a shortcut to re-record it), or remove them from the window's
-  **Shortcuts** section — changes save here immediately
+  **Settings** section — changes save here immediately
 - `pause_punctuation_ms` (Whisper only): pausing this long while speaking inserts a period and
   capitalizes the next sentence (smaller models often skip punctuation; this
   recovers it from your speech rhythm). Set `0` to disable.
@@ -234,6 +262,10 @@ apply every change live — no restart needed.
 
 Dictation history is saved to `~/Library/Application Support/gretchen-flow/history.jsonl`;
 the five most recent entries appear in the tray menu — click one to type it again.
+New installs keep all history; an existing count limit (older releases wrote 200) is
+preserved until you choose **Keep all history** in the History window. **All history & stats…** in the window shows
+every entry with its time, duration and words per minute, plus daily streaks,
+and exports everything to JSON or Markdown in `~/Downloads`.
 
 ### macOS permissions
 
@@ -260,7 +292,7 @@ rename still needs the real upgrade validation described above.
 
 By default macOS binds the **🌐 Globe (Fn)** key to its own **Dictation**
 feature, which intercepts the key and pops up Apple's dictation bubble — so
-Greta never sees the press. If holding Fn does nothing (or a macOS dictation
+Greta never sees the press. If pressing Fn does nothing (or a macOS dictation
 popup appears), turn Apple's Dictation off and free the key:
 
 - **System Settings ▸ Keyboard ▸ Dictation** → **Off**
@@ -322,6 +354,25 @@ does not claim to fix that behavior. See [benchmark results](docs/ASR_BENCHMARK_
 The upcoming Homebrew cask will download the signed release DMG and verify its
 SHA-256 checksum. Existing explicit model choices are kept; select Parakeet v2
 from the Model menu to change an older Whisper configuration.
+
+### Hidden features
+
+These features are kept in the code but are off in normal builds. While off,
+the app doesn't show them and they do nothing in the background; their saved
+settings stay in the config file. Turn one on with its Cargo feature, e.g.
+`cargo tauri build --features meeting-notes` (see `desktop/src-tauri/src/features.rs`):
+
+- `personal-dictionary` — **Personal dictionary**: map misheard forms
+  ("Kuber Netties") to the spelling you want ("Kubernetes") from the
+  DICTIONARY tab.
+- `spoken-shortcuts` — **Spoken shortcuts**: say a phrase like "my email" and
+  its saved text is typed instead; edited from the SHORTCUTS tab.
+- `meeting-notes` — **Meeting notes**: the MEETINGS tab and **Meeting Notes…**
+  in the menu bar record a timestamped transcript of your microphone and the
+  call's system audio; an optional local Qwen3 model (~2.3 GB download) writes
+  summaries and action items, and an opt-in prompt asks when a meeting app
+  uses the microphone. Meetings are saved privately in
+  `~/Library/Application Support/gretchen-flow/meetings/`.
 
 ### Backend changes awaiting review
 

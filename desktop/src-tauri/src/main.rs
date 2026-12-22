@@ -9,22 +9,28 @@
 
 mod audio;
 mod bindings;
+mod clipboard;
 mod config;
 mod dictionary;
 mod engine;
+mod features;
 mod history;
+mod history_cmds;
 mod inject;
 mod lists;
 mod locks;
 mod maintenance;
 mod meeting;
+mod meeting_detect;
 mod meeting_notes;
 mod metrics;
 mod model;
+mod models;
 mod parakeet;
 mod profile;
 mod self_test;
 mod session;
+mod stats;
 mod streaming;
 mod summary;
 mod system_audio;
@@ -37,7 +43,9 @@ mod commands;
 mod dictation;
 mod dictionary_commands;
 mod hotkey;
+mod indicator;
 mod meeting_cmds;
+mod practice;
 mod setup;
 mod setup_status;
 mod tray;
@@ -47,17 +55,15 @@ struct AppState {
     sessions: Mutex<session::Sessions>,
     bindings: Mutex<bindings::Bindings>,
     engine: Arc<Mutex<Option<engine::Engine>>>,
-    recording: AtomicBool,
+    phase: Mutex<indicator::Phase>,
     engine_ready: AtomicBool,
     model_generation: AtomicU64,
     model_status: Mutex<Option<setup_status::ModelStatus>>,
     processing: AtomicBool,
-    /// Active push-to-talk shortcuts (up to 3). "Fn" plus any registered
-    /// accelerators. Editable from the menu/window.
-    shortcuts: Mutex<Vec<String>>,
     /// Bitmask of CGEventFlags for bare-modifier hotkeys currently active
     /// (Fn, Ctrl, Cmd, Alt, Shift) — driven by the low-level flags listener.
     watched_flags: AtomicU64,
+    tap_flag: AtomicU64,
     /// When the recorder window is open to change an existing shortcut, this
     /// holds the accelerator being replaced (None means "add a new one").
     pending_replace: Mutex<Option<String>>,
@@ -77,13 +83,13 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let cfg = config::Config::load();
+    let cfg = config::Config::startup();
     history::configure(cfg.history.clone());
     log::info!(
-        "Gretchen Flow starting (model: {}, shortcuts: {}, mode: {})",
+        "Gretchen Flow starting (model: {}, hold: {}, tap: {})",
         cfg.model,
         cfg.shortcuts.join(", "),
-        cfg.hotkey_mode
+        cfg.tap_shortcut
     );
 
     let startup_plan = bindings::Plan::startup(&cfg);
@@ -103,6 +109,8 @@ fn main() {
             setup_status::setup_saved_step,
             setup_status::setup_save_step,
             setup_status::setup_relaunch,
+            practice::setup_practice_armed,
+            features::app_features,
             commands::apply_custom_hotkey,
             commands::cancel_custom_hotkey,
             commands::open_models_page,
@@ -110,7 +118,11 @@ fn main() {
             commands::prime_microphone,
             commands::download_recommended_model,
             commands::close_setup,
+            commands::compatibility_paste_state,
+            commands::compatibility_paste_set,
             commands::menu_state,
+            commands::menu_set_hotkey_mode,
+            commands::menu_set_recording_indicator,
             commands::menu_choose_model,
             commands::menu_model_from_file,
             commands::menu_remove_hotkey,
@@ -118,6 +130,9 @@ fn main() {
             commands::menu_change_hotkey,
             commands::hotkey_replace_target,
             commands::remove_pending_hotkey,
+            indicator::indicator_state,
+            indicator::indicator_level,
+            indicator::indicator_stop,
             commands::cancel_dictation,
             commands::recover_dictation,
             commands::retry_dictation,
@@ -127,6 +142,14 @@ fn main() {
             commands::menu_clear_history,
             commands::menu_quit,
             commands::menu_close,
+            models::models_state,
+            models::models_add_path,
+            models::models_pick_file,
+            models::models_remove,
+            models::models_select,
+            models::models_cycle,
+            models::summary_model_clear,
+            models::summary_model_pick_folder,
             dictionary_commands::dictionary_state,
             dictionary_commands::dictionary_save,
             meeting_cmds::meeting_state,
@@ -141,20 +164,32 @@ fn main() {
             meeting_cmds::summary_status,
             meeting_cmds::summary_model_set_path,
             meeting_cmds::summary_model_download,
-            meeting_cmds::summary_model_download_state
+            meeting_cmds::summary_model_download_state,
+            meeting_detect::meeting_detect_state,
+            meeting_detect::meeting_detect_set,
+            meeting_detect::meeting_detect_never,
+            meeting_detect::meeting_prompt_dismiss,
+            history_cmds::history_retention,
+            history_cmds::history_set_keep_all,
+            history_cmds::history_query,
+            history_cmds::history_stats,
+            history_cmds::history_export,
+            history_cmds::history_reveal,
+            history_cmds::history_copy_text,
+            history_cmds::open_history_window
         ])
         .manage(AppState {
             recorder: audio::Recorder::spawn(),
             sessions: Mutex::new(session::Sessions::default()),
             bindings: Mutex::new(bindings::Bindings::default()),
             engine: Arc::new(Mutex::new(None)),
-            recording: AtomicBool::new(false),
+            phase: Mutex::new(indicator::Phase::Idle),
             engine_ready: AtomicBool::new(false),
             model_generation: AtomicU64::new(0),
             model_status: Mutex::new(None),
             processing: AtomicBool::new(false),
-            shortcuts: Mutex::new(cfg.shortcuts.clone()),
             watched_flags: AtomicU64::new(startup_plan.watched),
+            tap_flag: AtomicU64::new(startup_plan.tap_flag),
             pending_replace: Mutex::new(None),
             current_model: Mutex::new(cfg.model.clone()),
             active_model: Mutex::new(cfg.model.clone()),
@@ -162,7 +197,22 @@ fn main() {
             history_items: Mutex::new(Vec::new()),
             meeting: meeting::Controller::default(),
         })
-        .setup(move |app| setup::initialize(app, startup_plan))
+        .setup(move |app| {
+            use locks::MutexExt;
+            use tauri::Manager;
+            // Meeting detection (and its notification permission) exists only
+            // when meeting notes are built in.
+            if features::MEETING_NOTES {
+                let prompt = app
+                    .state::<AppState>()
+                    .cfg
+                    .lock_recover()
+                    .meeting_prompt
+                    .clone();
+                meeting_detect::spawn(app.handle(), prompt);
+            }
+            setup::initialize(app, startup_plan)
+        })
         .build(tauri::generate_context!());
     let app = match app {
         Ok(app) => app,
@@ -184,6 +234,7 @@ fn main() {
         tauri::RunEvent::Reopen { .. } => setup::open_main_window(app),
         tauri::RunEvent::Exit => {
             meeting_cmds::finish_on_exit(app);
+            inject::finish_pending_paste();
             log::info!("exiting");
         }
         _ => {}

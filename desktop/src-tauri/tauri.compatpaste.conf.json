@@ -1,0 +1,9 @@
+{
+  "productName": "Greta Flow Compatibility Test",
+  "identifier": "com.matthewkope.gretchenflow.compatpaste",
+  "bundle": {
+    "targets": [
+      "app"
+    ]
+  }
+}

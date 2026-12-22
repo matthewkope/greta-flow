@@ -62,7 +62,8 @@ pub(crate) fn set_model(app: &AppHandle, name: &str) {
             Ok(engine) => {
                 *engine_slot = Some(engine);
                 *state.active_model.lock_recover() = cfg.model.clone();
-                *state.cfg.lock_recover() = cfg.clone();
+                // A shortcut mode choice can change while the model loads.
+                state.cfg.lock_recover().model = cfg.model.clone();
                 state.engine_ready.store(true, Ordering::SeqCst);
                 setup_status::phase(&app, generation, &cfg.model, "ready");
                 log::info!("switched model to {name}");
@@ -214,10 +215,18 @@ pub(crate) fn set_dock_icon() {
     }
 }
 
-/// Native, screen-centered open panel for choosing a Whisper model file from
-/// anywhere on disk. Runs on the main thread (where menu events fire) so the
-/// modal panel can present and center correctly for an accessory app.
-pub(crate) fn pick_model_file(app: &AppHandle) {
+/// Native, screen-centered open panel for choosing a speech-model file from
+/// anywhere on disk. Runs on the main thread (where menu events and window
+/// commands fire) so the modal panel can present and center correctly.
+pub(crate) fn choose_model_file() -> Option<String> {
+    choose_path(false)
+}
+
+pub(crate) fn choose_summary_folder() -> Option<String> {
+    choose_path(true)
+}
+
+fn choose_path(folder: bool) -> Option<String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{NSArray, NSString};
@@ -225,24 +234,32 @@ pub(crate) fn pick_model_file(app: &AppHandle) {
     activate_app();
     let Some(mtm) = MainThreadMarker::new() else {
         log::error!("model picker must run on the main thread");
-        return;
+        return None;
     };
 
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseFiles(true);
-    panel.setCanChooseDirectories(false);
+    panel.setCanChooseFiles(!folder);
+    panel.setCanChooseDirectories(folder);
     panel.setAllowsMultipleSelection(false);
-    let exts =
-        NSArray::from_retained_slice(&[NSString::from_str("bin"), NSString::from_str("gguf")]);
-    #[allow(deprecated)] // setAllowedContentTypes needs UTType; extensions are simpler here
-    panel.setAllowedFileTypes(Some(&exts));
+    if !folder {
+        let exts = NSArray::from_retained_slice(&[NSString::from_str("bin")]);
+        #[allow(deprecated)] // setAllowedContentTypes needs UTType; extensions are simpler here
+        panel.setAllowedFileTypes(Some(&exts));
+    }
     panel.center();
 
-    if panel.runModal() == NSModalResponseOK {
-        if let Some(url) = panel.URLs().firstObject() {
-            if let Some(path) = url.path() {
-                set_model(app, &path.to_string());
-            }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let url = panel.URLs().firstObject()?;
+    url.path().map(|path| path.to_string())
+}
+
+/// Tray "Model from File…": add the chosen file to the model list and use it.
+pub(crate) fn pick_model_file(app: &AppHandle) {
+    if let Some(path) = choose_model_file() {
+        if let Err(e) = crate::models::register_and_select(app, &path) {
+            log::error!("model file rejected: {e}");
         }
     }
 }
@@ -256,24 +273,91 @@ pub(crate) fn open_url(url: &str) {
 
 /// show()/set_focus() after centering it.
 pub(crate) fn open_main_window(app: &AppHandle) {
-    activate_app();
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
+    open_main_window_at(app, None);
+}
+
+/// Open (or focus) the main window, optionally on one section ("history",
+/// "dictionary", …). Unknown names fall back to HOME in the window itself.
+/// Creation-time defaults for the main window. Applied only when the window
+/// is built, so a user's own resizing persists for the window's lifetime.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MainWindowSpec {
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub resizable: bool,
+    pub always_on_top: bool,
+}
+
+pub(crate) const MAIN_WINDOW_SPEC: MainWindowSpec = MainWindowSpec {
+    // The captain's chosen starting size for every build: the logical size of
+    // the window they were using, measured 2026-11-25 (631 x 520 points).
+    width: 631.0,
+    height: 520.0,
+    min_width: 420.0,
+    min_height: 520.0,
+    resizable: true,
+    always_on_top: true,
+};
+
+/// What opening the main window should do, decided without a Tauri runtime.
+/// `ShowExisting` deliberately carries no size or position so a user's own
+/// resizing is never undone.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MainWindowPlan {
+    Create { spec: MainWindowSpec, url: String },
+    ShowExisting { emit_view: Option<String> },
+}
+
+pub(crate) fn main_window_plan(existing: bool, view: Option<&str>) -> MainWindowPlan {
+    if existing {
+        return MainWindowPlan::ShowExisting {
+            emit_view: view.map(str::to_string),
+        };
     }
+    let url = match view {
+        Some(view) if view.bytes().all(|b| b.is_ascii_lowercase()) => {
+            format!("menu.html#{view}")
+        }
+        _ => "menu.html".to_string(),
+    };
+    MainWindowPlan::Create {
+        spec: MAIN_WINDOW_SPEC,
+        url,
+    }
+}
+
+pub(crate) fn open_main_window_at(app: &AppHandle, view: Option<&str>) {
+    use tauri::Emitter;
+    activate_app();
+    let existing = app.get_webview_window("main");
+    let (spec, page) = match main_window_plan(existing.is_some(), view) {
+        MainWindowPlan::ShowExisting { emit_view } => {
+            if let Some(window) = existing {
+                let _ = window.show();
+                let _ = window.set_focus();
+                if let Some(view) = emit_view {
+                    let _ = window.emit("show-view", view);
+                }
+            }
+            return;
+        }
+        MainWindowPlan::Create { spec, url } => (spec, url),
+    };
     // Native window with an overlay (transparent) title bar: keeps the dark
     // themed look while giving real traffic-light controls (close / minimize /
     // fullscreen) and native title-bar dragging.
-    let result =
-        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("menu.html".into()))
-            .title("Greta Flow")
-            .inner_size(440.0, 620.0)
-            .resizable(false)
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .focused(true)
-            .build();
+    let result = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(page.into()))
+        .title("Greta Flow")
+        .inner_size(spec.width, spec.height)
+        .min_inner_size(spec.min_width, spec.min_height)
+        .resizable(spec.resizable)
+        .always_on_top(spec.always_on_top)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .focused(true)
+        .build();
     match result {
         Ok(window) => {
             let _ = window.center();
@@ -419,25 +503,26 @@ pub(crate) fn reload_config(app: &AppHandle) {
     let state = app.state::<AppState>();
 
     // Re-register the shortcuts if they changed.
-    let current = state.shortcuts.lock_recover().clone();
     let old = state.cfg.lock_recover().clone();
-    if fresh.shortcuts != current
+    if fresh.shortcuts != old.shortcuts
+        || fresh.tap_shortcut != old.tap_shortcut
         || fresh.cancel_shortcut != old.cancel_shortcut
         || fresh.retry_shortcut != old.retry_shortcut
         || fresh.recovery_shortcut != old.recovery_shortcut
     {
-        if let Err(e) = install_shortcuts(app, &fresh) {
+        if let Err(e) = install_shortcuts(app, &fresh, false) {
             log::error!("reload config: {e}");
             // Keep the live snapshot honest; the invalid file can be corrected
             // and retried on the next reload without losing working shortcuts.
-            fresh.shortcuts = current;
+            fresh.shortcuts = old.shortcuts;
+            fresh.tap_shortcut = old.tap_shortcut;
             fresh.cancel_shortcut = old.cancel_shortcut;
             fresh.retry_shortcut = old.retry_shortcut;
             fresh.recovery_shortcut = old.recovery_shortcut;
         }
     }
 
-    // Swap in the new config (covers hotkey_mode and any future fields).
+    // Swap in the new config.
     let generation = {
         let mut current = state.current_model.lock_recover();
         let generation = reload_generation(
@@ -451,6 +536,7 @@ pub(crate) fn reload_config(app: &AppHandle) {
         generation
     };
 
+    crate::indicator::publish(app);
     refresh_menu(app);
     log::info!("config reloaded");
 
@@ -480,7 +566,7 @@ pub(crate) fn initialize(
         let mut last_worker: Option<std::sync::Weak<crate::parakeet::Engine>> = None;
         for () in tick_rx {
             let state = recovery_app.state::<AppState>();
-            if state.recording.load(Ordering::SeqCst) || state.processing.load(Ordering::SeqCst) {
+            if state.is_recording() || state.processing.load(Ordering::SeqCst) {
                 continue;
             }
             let engine = match state.engine.try_lock() {
@@ -524,16 +610,21 @@ pub(crate) fn initialize(
     let expiry_app = app.handle().clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
-        expiry_app
+        let expired = expiry_app
             .state::<AppState>()
             .sessions
             .lock_repair(|sessions| sessions.cancel())
             .expire();
+        if let Some(id) = expired {
+            let handle = expiry_app.clone();
+            let _ = expiry_app.run_on_main_thread(move || crate::tray::clear_miss(&handle, id));
+        }
         // Reuse the expiry timer, but a helper timeout must never delay audio
         // expiration. At most one tick queues behind an in-progress restart.
         let _ = tick_tx.try_send(());
     });
     crate::tray::initialize(app.handle())?;
+    crate::indicator::initialize(app.handle())?;
 
     // Optional malformed, colliding, or unavailable recovery controls
     // must not prevent the application (or its dictation key) starting.
@@ -552,7 +643,9 @@ pub(crate) fn initialize(
     // appearing after first use.
     request_startup_permissions(app.handle());
 
-    if setup_status::setup_saved_step().ok().flatten().is_some() {
+    // Reopen setup at launch only when its own Relaunch button asked for it.
+    // A missing model still opens setup from load_engine_async.
+    if setup_status::take_relaunch_request() {
         open_setup_window(app.handle());
     }
     load_engine_async(app.handle().clone());
@@ -620,5 +713,122 @@ mod tests {
             Some(2)
         );
         assert_eq!(generation.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod main_window_spec_tests {
+    use super::{main_window_plan, MainWindowPlan, MAIN_WINDOW_SPEC};
+
+    #[test]
+    fn new_window_is_created_at_the_measured_default_floating_and_resizable() {
+        // Oracle: the captain's measured default (631 x 520, floating, resizable, min 420 x 520).
+        match main_window_plan(false, None) {
+            MainWindowPlan::Create { spec, url } => {
+                assert_eq!((spec.width, spec.height), (631.0, 520.0));
+                assert_eq!((spec.min_width, spec.min_height), (420.0, 520.0));
+                assert!(spec.always_on_top && spec.resizable);
+                assert_eq!(url, "menu.html");
+            }
+            other => panic!("expected Create, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn new_window_url_carries_only_valid_view_names() {
+        let url = |v| match main_window_plan(false, Some(v)) {
+            MainWindowPlan::Create { url, .. } => url,
+            other => panic!("expected Create, got {other:?}"),
+        };
+        assert_eq!(url("history"), "menu.html#history");
+        assert_eq!(url("History"), "menu.html");
+        assert_eq!(url("a#b"), "menu.html");
+    }
+
+    #[test]
+    fn existing_window_is_shown_without_resizing() {
+        assert_eq!(
+            main_window_plan(true, None),
+            MainWindowPlan::ShowExisting { emit_view: None }
+        );
+        assert_eq!(
+            main_window_plan(true, Some("meetings")),
+            MainWindowPlan::ShowExisting {
+                emit_view: Some("meetings".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn no_build_config_declares_its_own_window_size() {
+        // Release, test and compatibility builds all get the main window from
+        // MAIN_WINDOW_SPEC; none of their Tauri configs predeclares windows.
+        for (name, conf) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.test.conf.json",
+                include_str!("../tauri.test.conf.json"),
+            ),
+            (
+                "tauri.compatpaste.conf.json",
+                include_str!("../tauri.compatpaste.conf.json"),
+            ),
+        ] {
+            let conf: serde_json::Value = serde_json::from_str(conf).unwrap();
+            let windows = &conf["app"]["windows"];
+            assert!(
+                windows.is_null() || windows.as_array().is_some_and(|w| w.is_empty()),
+                "{name} declares windows"
+            );
+        }
+    }
+
+    #[test]
+    fn main_window_defaults_match_measured_floating_size() {
+        // Oracle: the captain's measured size (631 x 520 logical points), floating.
+        // Checked through the plan a new window is created from.
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+            panic!("a new main window is created when none exists");
+        };
+        assert_eq!(spec, MAIN_WINDOW_SPEC);
+        assert_eq!(spec.width, 631.0);
+        assert_eq!(spec.height, 520.0);
+        assert!(spec.always_on_top);
+        assert!(spec.resizable);
+    }
+
+    #[test]
+    fn history_meetings_and_models_follow_the_build_storage_identity() {
+        // Config/model separation itself is covered in config.rs; this adds the
+        // redesigned UI's history/stats and meeting stores.
+        use std::path::PathBuf;
+        let storage = crate::config::storage_name();
+        let data = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(
+            crate::history::history_path(),
+            data.join(storage).join("history.jsonl")
+        );
+        assert_eq!(
+            crate::meeting::meetings_dir(),
+            data.join(storage).join("meetings")
+        );
+        assert!(crate::model::model_path("parakeet-tdt-0.6b-v2")
+            .starts_with(crate::config::models_dir()));
+        if cfg!(feature = "compatpaste-build") {
+            assert_eq!(storage, "gretchen-flow-compatpaste");
+            for shared in ["gretchen-flow", "gretchen-flow-test"] {
+                assert!(!crate::history::history_path().starts_with(data.join(shared)));
+                assert!(!crate::meeting::meetings_dir().starts_with(data.join(shared)));
+            }
+        }
+    }
+
+    #[test]
+    fn main_window_minimum_fits_within_default() {
+        let MainWindowPlan::Create { spec, .. } = main_window_plan(false, None) else {
+            panic!("a new main window is created when none exists");
+        };
+        assert!(spec.min_width <= spec.width);
+        assert!(spec.min_height <= spec.height);
     }
 }

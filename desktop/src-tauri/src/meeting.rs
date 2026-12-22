@@ -1358,11 +1358,18 @@ mod tests {
         delay: Duration,
         succeed: bool,
     ) -> (crate::audio::Recorder, Arc<std::sync::atomic::AtomicBool>) {
+        delayed_recorder(move || std::thread::sleep(delay), succeed)
+    }
+
+    fn delayed_recorder(
+        mut wait: impl FnMut() + Send + 'static,
+        succeed: bool,
+    ) -> (crate::audio::Recorder, Arc<std::sync::atomic::AtomicBool>) {
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&dropped);
         let recorder = crate::audio::Recorder::spawn_with(
             move |_, sink| {
-                std::thread::sleep(delay);
+                wait();
                 if !succeed {
                     return Err("device vanished".to_string());
                 }
@@ -1440,7 +1447,15 @@ mod tests {
 
     #[test]
     fn stop_queued_during_a_slow_start_closes_the_stream() {
-        let (recorder, dropped) = slow_recorder(Duration::from_millis(100), true);
+        let (opening, opened) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let (recorder, dropped) = delayed_recorder(
+            move || {
+                opening.send(()).unwrap();
+                gate.recv().unwrap();
+            },
+            true,
+        );
         let (_running, input) = spawn_pipeline(
             Arc::new(Meta::new(now_ms())),
             Arc::new(Mutex::new(Live::default())),
@@ -1450,9 +1465,13 @@ mod tests {
         );
         let handle = std::thread::scope(|s| {
             let started = s.spawn(|| recorder.start_meeting(input));
-            std::thread::sleep(Duration::from_millis(20));
-            let _ = recorder.stop();
-            started.join().unwrap()
+            opened.recv_timeout(Duration::from_secs(5)).unwrap();
+            let stopped = recorder.stop_async();
+            // Keep the device open pending until the requester has timed out.
+            let result = started.join().unwrap();
+            release.send(()).unwrap();
+            stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+            result
         });
         assert!(handle.is_err());
         assert!(

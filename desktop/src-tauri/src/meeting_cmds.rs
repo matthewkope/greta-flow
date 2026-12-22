@@ -20,6 +20,7 @@ pub(crate) fn meeting_state(app: AppHandle) -> StateView {
 /// refused while a meeting is active.
 #[tauri::command(async)]
 pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     let mode = SourceMode::parse(source.as_deref())?;
     let state = app.state::<AppState>();
     if !state.engine_ready.load(Ordering::SeqCst) {
@@ -28,7 +29,7 @@ pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<()
     {
         // Same lock dictation holds while it claims the microphone.
         let _sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
-        if state.recording.load(Ordering::SeqCst) || state.processing.load(Ordering::SeqCst) {
+        if state.is_recording() || state.processing.load(Ordering::SeqCst) {
             return Err("Dictation is in progress. Try again when it finishes.".into());
         }
         state.meeting.reserve()?;
@@ -88,14 +89,42 @@ fn finish(app: &AppHandle) -> Result<MeetingRecord, String> {
         &Store::default_store(),
     );
     set_tray_state(app, TrayState::Idle);
+    if let Ok(record) = &result {
+        crate::history::append_entry(history_entry(record));
+    }
     result
+}
+
+/// The history line for a saved meeting; segment times stay relative to its start.
+fn history_entry(record: &MeetingRecord) -> crate::history::Entry {
+    crate::history::Entry::new(
+        crate::history::Kind::Meeting,
+        record.started_ms,
+        record.ended_ms,
+        record.audio_ms,
+        record.text.clone(),
+    )
+    .with_segments(
+        record
+            .segments
+            .iter()
+            .map(|s| crate::history::Segment {
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+                text: s.text.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Save an in-progress meeting before the process exits.
 pub(crate) fn finish_on_exit(app: &AppHandle) {
     if app.state::<AppState>().meeting.is_active() {
         match finish(app) {
-            Ok(record) => log::info!("meeting saved on exit ({} segments)", record.segments.len()),
+            Ok(record) => {
+                crate::history::flush();
+                log::info!("meeting saved on exit ({} segments)", record.segments.len())
+            }
             Err(e) => log::warn!("meeting not saved on exit: {e}"),
         }
     }
@@ -113,6 +142,7 @@ pub(crate) fn meeting_get(id: String) -> Result<Option<MeetingRecord>, String> {
 
 #[tauri::command]
 pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     if app.state::<AppState>().meeting.view().id.as_deref() == Some(id.as_str()) {
         return Err("Stop the meeting before deleting it.".into());
     }
@@ -123,6 +153,7 @@ pub(crate) fn meeting_delete(app: AppHandle, id: String) -> Result<(), String> {
 /// main thread like other pasteboard writes.
 #[tauri::command]
 pub(crate) fn meeting_copy(id: String) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     let record = Store::default_store()
@@ -148,6 +179,7 @@ pub(crate) async fn meeting_summarize(
     app: AppHandle,
     id: String,
 ) -> Result<meeting_notes::MeetingSummary, String> {
+    crate::features::require_meeting_notes()?;
     tauri::async_runtime::spawn_blocking(move || summarize_blocking(&app, &id))
         .await
         .map_err(|e| e.to_string())?
@@ -242,6 +274,7 @@ pub(crate) fn summary_model_set_path(
     app: AppHandle,
     path: String,
 ) -> Result<crate::summary::SummaryModelInfo, String> {
+    crate::features::require_meeting_notes()?;
     let info = crate::summary::validate_model_dir(std::path::Path::new(path.trim()))?;
     save_summary_model(&app, info.path.clone());
     Ok(info)
@@ -250,6 +283,7 @@ pub(crate) fn summary_model_set_path(
 /// Download the pinned summary model. Only called on an explicit click.
 #[tauri::command]
 pub(crate) async fn summary_model_download(app: AppHandle) -> Result<(), String> {
+    crate::features::require_meeting_notes()?;
     crate::summary::begin_download()?;
     let result = tauri::async_runtime::spawn_blocking(|| {
         crate::summary::download_pinned(&crate::summary::default_model_dir())
@@ -274,6 +308,9 @@ pub(crate) fn meeting_open_window(app: AppHandle) {
 }
 
 pub(crate) fn open_window(app: &AppHandle) {
+    if !crate::features::MEETING_NOTES {
+        return;
+    }
     crate::setup::activate_app();
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.show();
@@ -299,5 +336,63 @@ pub(crate) fn open_window(app: &AppHandle) {
             let _ = window.set_focus();
         }
         Err(e) => log::error!("couldn't open meeting window: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting::{AudioSource, Segment};
+
+    #[test]
+    fn saved_meeting_becomes_a_meeting_history_entry_with_relative_segments() {
+        let record = MeetingRecord {
+            id: "m1".into(),
+            kind: "meeting".into(),
+            title: "Sync".into(),
+            started_ms: 1_700_000_000_000,
+            ended_ms: 1_700_000_090_000,
+            audio_ms: 88_000,
+            speech_ms: 9_000,
+            words: 6,
+            text: "hello team. ship it friday".into(),
+            segments: vec![
+                Segment {
+                    start_ms: 0,
+                    end_ms: 4_000,
+                    text: "hello team.".into(),
+                    source: AudioSource::Microphone,
+                },
+                Segment {
+                    start_ms: 65_000,
+                    end_ms: 70_000,
+                    text: "ship it friday".into(),
+                    source: AudioSource::System,
+                },
+            ],
+            gaps: vec![],
+            source: "both".into(),
+            tz_offset_min: 0,
+            action_items: vec![],
+            summary: meeting_notes::SummaryStatus::unavailable(),
+            complete: true,
+            limit_reached: false,
+        };
+        let entry = history_entry(&record);
+        assert_eq!(entry.kind, crate::history::Kind::Meeting);
+        assert_eq!(entry.started_ms, 1_700_000_000_000);
+        assert_eq!(entry.ended_ms, Some(1_700_000_090_000));
+        assert_eq!(entry.audio_ms, Some(88_000));
+        assert_eq!(entry.words, 5);
+        let segs = entry.segments.unwrap();
+        assert_eq!(
+            segs.iter()
+                .map(|s| (s.start_ms, s.end_ms, s.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, 4_000, "hello team."),
+                (65_000, 70_000, "ship it friday")
+            ]
+        );
     }
 }

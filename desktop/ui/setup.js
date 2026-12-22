@@ -59,8 +59,11 @@ const refresh = async () => {
   menu = await invoke("menu_state");
   const accel = menu.shortcuts[0];
   const key = accel === "Fn" ? "the 🌐 Globe/Fn key" : accel || "your hotkey";
-  $("practice-key").textContent = key;
-  $("finish-key").textContent = key;
+  const instructions = menu.hotkey_mode === "hold"
+    ? `Hold ${key}, speak, then let go.`
+    : `Tap ${key}, speak, then tap again or click Stop.`;
+  $("practice-key").textContent = instructions;
+  $("finish-key").textContent = instructions;
   renderModel();
   return menu;
 };
@@ -92,6 +95,7 @@ async function enterStep(step) {
 }
 
 function leaveStep() {
+  if (STEPS[current] === "practice") invoke("setup_practice_armed", { armed: false }).catch(() => {});
   setRelaunchStatus("");
   stopMicPoll();
   stopPermissionPoll();
@@ -523,6 +527,9 @@ async function enterPractice() {
   setStatus($("practice-status"), blocker?.text ?? "", blocker ? "bad" : "");
   if (blocker?.pane) showPracticeHelp(blocker.pane, blocker.button);
   $("practice").focus();
+  // Greta delivers practice dictation to this box itself (an app event), not by
+  // typing into its own window.
+  await invoke("setup_practice_armed", { armed: true }).catch(() => {});
   clearInterval(practiceTimer);
   practiceTimer = setInterval(() => {
     if (!$("practice").value.trim()) return;
@@ -550,6 +557,11 @@ $("practice-settings").onclick = () =>
 
 // --- Start -----------------------------------------------------------------
 async function start() {
+  await listen("setup-practice-text", (event) => {
+    if (STEPS[current] !== "practice" || typeof event.payload !== "string") return;
+    const box = $("practice");
+    box.setRangeText(event.payload, box.selectionStart, box.selectionEnd, "end");
+  });
   await listen("menu-updated", async () => {
     await refresh();
     checkPracticeDelivery();
