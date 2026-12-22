@@ -503,25 +503,26 @@ pub(crate) fn reload_config(app: &AppHandle) {
     let state = app.state::<AppState>();
 
     // Re-register the shortcuts if they changed.
-    let current = state.shortcuts.lock_recover().clone();
     let old = state.cfg.lock_recover().clone();
-    if fresh.shortcuts != current
+    if fresh.shortcuts != old.shortcuts
+        || fresh.tap_shortcut != old.tap_shortcut
         || fresh.cancel_shortcut != old.cancel_shortcut
         || fresh.retry_shortcut != old.retry_shortcut
         || fresh.recovery_shortcut != old.recovery_shortcut
     {
-        if let Err(e) = install_shortcuts(app, &fresh) {
+        if let Err(e) = install_shortcuts(app, &fresh, false) {
             log::error!("reload config: {e}");
             // Keep the live snapshot honest; the invalid file can be corrected
             // and retried on the next reload without losing working shortcuts.
-            fresh.shortcuts = current;
+            fresh.shortcuts = old.shortcuts;
+            fresh.tap_shortcut = old.tap_shortcut;
             fresh.cancel_shortcut = old.cancel_shortcut;
             fresh.retry_shortcut = old.retry_shortcut;
             fresh.recovery_shortcut = old.recovery_shortcut;
         }
     }
 
-    // Swap in the new config (covers hotkey_mode and any future fields).
+    // Swap in the new config.
     let generation = {
         let mut current = state.current_model.lock_recover();
         let generation = reload_generation(
@@ -535,6 +536,7 @@ pub(crate) fn reload_config(app: &AppHandle) {
         generation
     };
 
+    crate::indicator::publish(app);
     refresh_menu(app);
     log::info!("config reloaded");
 

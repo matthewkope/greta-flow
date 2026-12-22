@@ -59,12 +59,10 @@ struct AppState {
     model_generation: AtomicU64,
     model_status: Mutex<Option<setup_status::ModelStatus>>,
     processing: AtomicBool,
-    /// Active push-to-talk shortcuts (up to 3). "Fn" plus any registered
-    /// accelerators. Editable from the menu/window.
-    shortcuts: Mutex<Vec<String>>,
     /// Bitmask of CGEventFlags for bare-modifier hotkeys currently active
     /// (Fn, Ctrl, Cmd, Alt, Shift) — driven by the low-level flags listener.
     watched_flags: AtomicU64,
+    tap_flag: AtomicU64,
     /// When the recorder window is open to change an existing shortcut, this
     /// holds the accelerator being replaced (None means "add a new one").
     pending_replace: Mutex<Option<String>>,
@@ -87,10 +85,10 @@ fn main() {
     let cfg = config::Config::startup();
     history::configure(cfg.history.clone());
     log::info!(
-        "Gretchen Flow starting (model: {}, shortcuts: {}, mode: {})",
+        "Gretchen Flow starting (model: {}, hold: {}, tap: {})",
         cfg.model,
         cfg.shortcuts.join(", "),
-        cfg.hotkey_mode
+        cfg.tap_shortcut
     );
 
     let startup_plan = bindings::Plan::startup(&cfg);
@@ -122,6 +120,7 @@ fn main() {
             commands::compatibility_paste_set,
             commands::menu_state,
             commands::menu_set_hotkey_mode,
+            commands::menu_set_recording_indicator,
             commands::menu_choose_model,
             commands::menu_model_from_file,
             commands::menu_remove_hotkey,
@@ -187,8 +186,8 @@ fn main() {
             model_generation: AtomicU64::new(0),
             model_status: Mutex::new(None),
             processing: AtomicBool::new(false),
-            shortcuts: Mutex::new(cfg.shortcuts.clone()),
             watched_flags: AtomicU64::new(startup_plan.watched),
+            tap_flag: AtomicU64::new(startup_plan.tap_flag),
             pending_replace: Mutex::new(None),
             current_model: Mutex::new(cfg.model.clone()),
             active_model: Mutex::new(cfg.model.clone()),

@@ -95,6 +95,10 @@ invoke("hotkey_replace_target").then((target) => {
   document.getElementById("prompt").textContent =
     "Press a new key or combination to replace " + shown;
   save.textContent = "Save Shortcut";
-  document.getElementById("remove").style.display = "";
+  invoke("menu_state").then(({ hold_shortcuts }) => {
+    if (hold_shortcuts.length > 1 && hold_shortcuts.includes(target)) {
+      document.getElementById("remove").style.display = "";
+    }
+  });
   document.title = "Change Shortcut — Greta Flow";
 });
