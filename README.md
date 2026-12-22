@@ -166,10 +166,11 @@ until a model is ready). To get going:
    Stop with the same shortcut, Space, Command, Control, or the waveform's
    **Stop** button. Greta inserts the tap dictation as one paragraph.
 
-Both modes stay active. In **Settings** or the menu bar’s **Dictation
-Shortcuts** submenu, select the group you want to edit and click a shortcut
-to change it. Changes survive a restart. If you already use the default
-tap shortcut, check the tap group for the alternate binding.
+Both modes stay active. In **Settings**, click a shortcut under **Hold to
+talk** or **Tap to talk** to change it. In the menu bar, open **Hold to talk**
+and click a shortcut, or click **Tap to talk**. Changes survive a restart. If
+you already use the default tap shortcut, check **Tap to talk** for the
+alternate binding.
 
 You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 
@@ -219,7 +220,8 @@ hidden.
   `.bin`/`.gguf` model file (also selectable via **Model ▸ Model from File…**)
 - `tap_shortcut` starts or stops hands-free recording. The default is
   `"Alt+Shift+D"`. Avoid using a bare hold shortcut as one of its modifiers.
-- `show_recording_indicator` defaults to `true`. Set it to `false` to hide
+- `show_recording_indicator` defaults to `true`. Turn off
+  **Show recording indicator** in **Settings**, or set this to `false`, to hide
   the floating waveform. Greta still shows recording and transcription
   in the menu bar.
 - `shortcuts` keeps your existing keys as hold shortcuts on upgrade. You
