@@ -19,7 +19,12 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-latest # Apple Silicon; Swift 6.4.2 toolchain installed below
+    # Matt's Mac (self-hosted, registered only to this repository). Hosted
+    # Apple Silicon capacity left v0.6.0 queued for over an hour. Only this
+    # workflow may target the greta-release label. The hosted-runner setup is
+    # kept behind runner.environment checks so switching back is a one-line
+    # change to runs-on.
+    runs-on: [self-hosted, macOS, ARM64, greta-release]
     defaults:
       run:
         working-directory: desktop/src-tauri
@@ -32,13 +37,46 @@ jobs:
         run: |
           test -n "$RELEASE_REPO_TOKEN" || { echo 'Set RELEASE_REPO_TOKEN for both repositories.' >&2; exit 1; }
           python3 -c 'import json, os, re; tag = os.environ["RELEASE_TAG"]; assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected stable version tag"; assert json.load(open("tauri.conf.json"))["version"] == tag[1:], "Tag differs from app version"'
-      - name: Select Xcode 26.3 and Metal toolchain
+      - name: Select Xcode 26.3 and Metal toolchain (hosted)
+        if: runner.environment == 'github-hosted'
         run: |
           sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -downloadComponent MetalToolchain
+      # Self-hosted: never sudo or change the global xcode-select choice.
+      # Select Xcode 26.3 for this job only through DEVELOPER_DIR, and fail
+      # with install instructions if something is missing.
+      - name: Select Xcode 26.3 and check Metal toolchain (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          developer_dir=""
+          for app in /Applications/Xcode_26.3.app /Applications/Xcode.app; do
+            candidate="$app/Contents/Developer"
+            [ -d "$candidate" ] || continue
+            # Capture first: grep -q closing the pipe early crashes xcodebuild.
+            version=$(DEVELOPER_DIR="$candidate" xcodebuild -version 2>/dev/null || true)
+            if grep -qx 'Xcode 26.3' <<<"$version"; then
+              developer_dir="$candidate"
+              break
+            fi
+          done
+          if [ -z "$developer_dir" ]; then
+            echo "::error::Xcode 26.3 not found in /Applications. Install it once (Xcode_26.3.app or Xcode.app)." >&2
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$developer_dir"
+          xcodebuild -version
+          if ! xcrun -f metal >/dev/null 2>&1; then
+            echo "::error::Metal toolchain missing. Run once on this Mac: DEVELOPER_DIR=$developer_dir xcodebuild -downloadComponent MetalToolchain" >&2
+            exit 1
+          fi
+          xcrun -f metal
       # mlx-swift (greta-summarizer) needs Swift 6.3+; install the signed
       # swift.org 6.4.2 toolchain for the runner user only.
-      - name: Install Swift 6.4.2 toolchain
+      - name: Install Swift 6.4.2 toolchain (hosted)
+        if: runner.environment == 'github-hosted'
         working-directory: .
         run: |
           set -euo pipefail
@@ -52,16 +90,50 @@ jobs:
           toolchain="$HOME/Library/Developer/Toolchains/swift-6.4.2-RELEASE.xctoolchain"
           toolchains_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$toolchain/Info.plist")
           TOOLCHAINS="$toolchains_id" swift --version
+      # Self-hosted: use the already installed user toolchain via TOOLCHAINS;
+      # never install packages from the job.
+      - name: Use installed Swift 6.4.2 toolchain (self-hosted)
+        if: runner.environment == 'self-hosted'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          toolchain="$HOME/Library/Developer/Toolchains/swift-6.4.2-RELEASE.xctoolchain"
+          if [ ! -f "$toolchain/Info.plist" ]; then
+            echo "::error::Swift 6.4.2 toolchain missing. Install https://download.swift.org/swift-6.4.2-release/xcode/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-osx.pkg once with: installer -target CurrentUserHomeDirectory -pkg swift-6.4.2-RELEASE-osx.pkg" >&2
+            exit 1
+          fi
+          toolchains_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$toolchain/Info.plist")
+          echo "TOOLCHAINS=$toolchains_id" >> "$GITHUB_ENV"
+          TOOLCHAINS="$toolchains_id" swift --version | tee "$RUNNER_TEMP/swift-version.txt"
+          grep -q 'Swift version 6.4.2' "$RUNNER_TEMP/swift-version.txt"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        if: runner.environment == 'github-hosted'
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: desktop/src-tauri
-      - name: Install build tools
+      - name: Install build tools (hosted)
+        if: runner.environment == 'github-hosted'
         run: |
           brew install cmake
           cargo install tauri-cli --version "^2" --locked
+      # Self-hosted: use the Mac's existing Rust, cmake, and tauri-cli rather
+      # than changing the user's rustup default, Homebrew, or ~/.cargo/bin.
+      - name: Check build tools (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          missing=0
+          command -v cargo >/dev/null || { echo "::error::cargo missing. Install Rust once: https://rustup.rs" >&2; missing=1; }
+          command -v cmake >/dev/null || { echo "::error::cmake missing. Run once: brew install cmake" >&2; missing=1; }
+          tauri_version=$(cargo tauri --version 2>/dev/null || true)
+          grep -q '^tauri-cli 2\.' <<<"$tauri_version" || { echo "::error::tauri-cli 2 missing. Run once: cargo install tauri-cli --version '^2' --locked" >&2; missing=1; }
+          [ "$missing" -eq 0 ]
+          cargo --version
+          cmake --version | sed -n 1p
+          cargo tauri --version
       # Import the stable self-signed code-signing certificate into a temporary
       # keychain. Signing every release with the SAME cert keeps the app's code
       # identity constant, so users' macOS permissions (Microphone,
