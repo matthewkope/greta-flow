@@ -62,7 +62,8 @@ pub(crate) fn set_model(app: &AppHandle, name: &str) {
             Ok(engine) => {
                 *engine_slot = Some(engine);
                 *state.active_model.lock_recover() = cfg.model.clone();
-                *state.cfg.lock_recover() = cfg.clone();
+                // A shortcut mode choice can change while the model loads.
+                state.cfg.lock_recover().model = cfg.model.clone();
                 state.engine_ready.store(true, Ordering::SeqCst);
                 setup_status::phase(&app, generation, &cfg.model, "ready");
                 log::info!("switched model to {name}");
@@ -563,7 +564,7 @@ pub(crate) fn initialize(
         let mut last_worker: Option<std::sync::Weak<crate::parakeet::Engine>> = None;
         for () in tick_rx {
             let state = recovery_app.state::<AppState>();
-            if state.recording.load(Ordering::SeqCst) || state.processing.load(Ordering::SeqCst) {
+            if state.is_recording() || state.processing.load(Ordering::SeqCst) {
                 continue;
             }
             let engine = match state.engine.try_lock() {
@@ -617,6 +618,7 @@ pub(crate) fn initialize(
         let _ = tick_tx.try_send(());
     });
     crate::tray::initialize(app.handle())?;
+    crate::indicator::initialize(app.handle())?;
 
     // Optional malformed, colliding, or unavailable recovery controls
     // must not prevent the application (or its dictation key) starting.
