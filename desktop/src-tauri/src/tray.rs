@@ -71,7 +71,14 @@ pub(crate) fn not_pasted(app: &AppHandle, id: u64) {
     let state = app.state::<AppState>();
     if state.sessions.lock_repair(|s| s.cancel()).id() == Some(id) {
         MISSED.set(Some(id));
-        set_tray_state_on_main(app, TrayState::Idle);
+        // A meeting or dictation in progress owns the tray; the notice appears
+        // when it returns the tray to idle.
+        if !state.meeting.is_active()
+            && !state.recording.load(Ordering::SeqCst)
+            && !state.processing.load(Ordering::SeqCst)
+        {
+            set_tray_state_on_main(app, TrayState::Idle);
+        }
         refresh_menu_on_main(app);
     }
 }

@@ -109,7 +109,9 @@ struct AppIdentity {
 #[derive(Clone, Debug, PartialEq)]
 struct Foreground {
     pid: i32,
-    app: AppIdentity,
+    /// `None` when macOS has no app record for the process; the pid alone
+    /// then binds the destination.
+    app: Option<AppIdentity>,
 }
 
 /// The external foreground app instance, read synchronously at key-down. Uses
@@ -124,7 +126,7 @@ pub(crate) fn frontmost_pid() -> Option<i32> {
 
 fn foreground_of(backend: &impl Backend) -> Option<Foreground> {
     let pid = external_frontmost(backend).ok()?;
-    let app = backend.app_identity(pid)?;
+    let app = backend.app_identity(pid);
     Some(Foreground { pid, app })
 }
 
@@ -152,7 +154,7 @@ trait Backend {
 
     // Compatibility paste primitives. The snapshot and the lease are each
     // bound to their own clipboard generation (change count).
-    /// `None` without a bundle identifier and a launch time.
+    /// `None` when macOS has no running-app record for `pid`.
     fn app_identity(&self, pid: i32) -> Option<AppIdentity>;
     fn input_held(&self) -> bool;
     fn paste_key(&self) -> Option<u16>;
@@ -230,7 +232,7 @@ enum Destination<N> {
     GuardedKeystrokes(N, i32),
     Paste {
         pid: i32,
-        app: AppIdentity,
+        app: Option<AppIdentity>,
         fallback: Option<Box<Self>>,
     },
     /// Greta's own onboarding practice box. Delivered as an in-app event: never
@@ -316,12 +318,15 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
             // Missing/failed AX queries cannot authorize a fallback, but a
             // clipboard paste does not need a selection or a writable setter.
             let fallback = if let Ok(Some(focus)) = focus {
-                if focus.pid != pid {
-                    return Err("Focused destination belongs to another process".into());
+                let foreign = focus.pid != pid;
+                let captured = Self::capture_focused(backend, focus, frontmost, diag);
+                // A helper process or non-activating panel owns the field. A
+                // chord to the foreground app could land elsewhere, so write
+                // to the captured element as with paste off.
+                if foreign {
+                    return captured;
                 }
-                Self::capture_focused(backend, focus, frontmost, diag)
-                    .ok()
-                    .map(|(route, _)| Box::new(route))
+                captured.ok().map(|(route, _)| Box::new(route))
             } else {
                 None
             };
@@ -385,7 +390,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
                 backend.validate_native(native)?;
                 validate_keystrokes(backend, *pid)
             }
-            Self::Paste { pid, app, .. } => validate_paste(backend, *pid, app),
+            Self::Paste { pid, app, .. } => validate_paste(backend, *pid, app.as_ref()),
             Self::Internal(sink) => sink.0.validate(),
         }
     }
@@ -413,7 +418,7 @@ impl<N: Clone + std::fmt::Debug> Destination<N> {
             }
             Self::Paste { pid, app, fallback } => {
                 let flat = flatten_newlines(text);
-                paste(backend, *pid, app, &flat, || {
+                paste(backend, *pid, app.as_ref(), &flat, || {
                     let fallback = fallback
                         .as_ref()
                         .ok_or("Clipboard unavailable and no safe fallback; use recovery text")?;
@@ -434,9 +439,13 @@ impl RouteDiagnostics {
 /// Same app instance still frontmost, secure input off, and any focused element
 /// that has appeared belongs to that app and is not a password field.
 /// No app is ever activated.
-fn validate_paste(backend: &impl Backend, pid: i32, app: &AppIdentity) -> Result<(), String> {
+fn validate_paste(
+    backend: &impl Backend,
+    pid: i32,
+    app: Option<&AppIdentity>,
+) -> Result<(), String> {
     let changed = || "Destination changed; transcript retained for recovery".to_string();
-    if external_frontmost(backend)? != pid || backend.app_identity(pid).as_ref() != Some(app) {
+    if external_frontmost(backend)? != pid || backend.app_identity(pid).as_ref() != app {
         return Err(changed());
     }
     if backend.secure_input() {
@@ -450,7 +459,7 @@ fn validate_paste(backend: &impl Backend, pid: i32, app: &AppIdentity) -> Result
         }
     }
     // AX queries can block; recheck the foreground process and secure input.
-    if external_frontmost(backend)? != pid || backend.app_identity(pid).as_ref() != Some(app) {
+    if external_frontmost(backend)? != pid || backend.app_identity(pid).as_ref() != app {
         return Err(changed());
     }
     if backend.secure_input() {
@@ -465,7 +474,7 @@ fn validate_paste(backend: &impl Backend, pid: i32, app: &AppIdentity) -> Result
 fn paste<B: Backend>(
     backend: &B,
     pid: i32,
-    app: &AppIdentity,
+    app: Option<&AppIdentity>,
     text: &str,
     fallback: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
@@ -1939,7 +1948,7 @@ mod tests {
                     on(&backend)
                 }
                 3 => {
-                    // No bundle or launch time: no instance evidence.
+                    // No app record: the foreground pid alone binds paste.
                     *backend.identity.borrow_mut() = None;
                     on(&backend)
                 }
@@ -1950,7 +1959,7 @@ mod tests {
                 }
             };
             let captured = Destination::capture(&backend, compatibility);
-            if matches!(case, 0 | 3) {
+            if case == 0 {
                 assert!(captured.is_err(), "case {case}");
             } else {
                 let (target, pid) = captured.unwrap();
@@ -1992,17 +2001,17 @@ mod tests {
     fn paste_capture_requires_the_key_down_app_instance() {
         let other_app = Foreground {
             pid: 41,
-            app: AppIdentity {
+            app: Some(AppIdentity {
                 bundle: "com.apple.Notes".into(),
                 launched: 1,
-            },
+            }),
         };
         let relaunched = Foreground {
             pid: 42,
-            app: AppIdentity {
+            app: Some(AppIdentity {
                 launched: 2,
                 ..teams()
-            },
+            }),
         };
         for key_down in [None, Some(other_app), Some(relaunched)] {
             let backend = Fake::paste_ready();
@@ -2013,6 +2022,43 @@ mod tests {
             assert!(Destination::capture(&backend, compatibility).is_err());
             untouched(&backend);
         }
+    }
+
+    #[test]
+    fn paste_on_delivers_to_a_writable_field_owned_by_another_process() {
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        backend.frontmost.set(Some(100));
+        let (target, pid) = Destination::capture(&backend, on(&backend)).unwrap();
+        assert_eq!(pid, 42);
+        assert!(matches!(target, Destination::Accessibility(1)));
+        target.insert(&backend, "once").unwrap();
+        assert_eq!(*backend.writes.borrow(), ["once"]);
+        assert!(backend.typed.borrow().is_empty());
+        untouched(&backend);
+
+        // Without a writable caret, or for a password field, nothing is sent.
+        for secure in [false, true] {
+            backend.writable.set(secure);
+            backend.secure.set(secure);
+            assert!(Destination::capture(&backend, on(&backend)).is_err());
+        }
+        untouched(&backend);
+    }
+
+    #[test]
+    fn an_app_without_identity_pastes_only_while_its_pid_stays_foreground() {
+        let backend = Fake::default();
+        backend.native.set(Some(1));
+        *backend.identity.borrow_mut() = None;
+        let target = paste_target(&backend);
+        backend.frontmost.set(Some(43));
+        assert!(target.insert(&backend, "text").is_err());
+        untouched(&backend);
+        backend.frontmost.set(Some(42));
+        target.insert(&backend, "once").unwrap();
+        assert_eq!(*backend.posted.borrow(), [(42, 9)]);
+        assert!(backend.writes.borrow().is_empty() && backend.typed.borrow().is_empty());
     }
 
     #[test]
@@ -2038,7 +2084,7 @@ mod tests {
             enabled.key_down,
             Some(Foreground {
                 pid: 42,
-                app: teams()
+                app: Some(teams())
             })
         );
         let (target, pid) = Destination::capture(&backend, enabled).unwrap();

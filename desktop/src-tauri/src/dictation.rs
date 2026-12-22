@@ -72,7 +72,9 @@ pub(crate) fn start_recording(app: &AppHandle) {
                 Some(practice) => practice,
                 None => inject::Target::capture(compatibility)?,
             };
-            if tap_pid.is_some_and(|pid| pid != Some(target.pid)) {
+            // The focused field may belong to a helper process, so compare the
+            // foreground process, not the field's owner.
+            if tap_pid.is_some_and(|pid| pid != inject::frontmost_pid()) {
                 return Err("Destination changed since key-down; use recovery text".into());
             }
             Ok(target)

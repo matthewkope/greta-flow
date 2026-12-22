@@ -310,13 +310,18 @@ impl Provider {
 }
 
 /// Bundle identifier and launch time distinguish a relaunched app that reuses
-/// a pid. An app without a launch date (launched outside LaunchServices) has no
-/// instance evidence and yields `None`.
+/// a pid. An app launched outside LaunchServices may lack either; the missing
+/// part is left empty so the rest still identifies the instance.
 pub(crate) fn app_identity(pid: i32) -> Option<(String, u64)> {
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .filter(|app| !app.isTerminated())?;
-    let bundle = app.bundleIdentifier()?.to_string();
-    let launched = app.launchDate()?.timeIntervalSinceReferenceDate().to_bits();
+    let bundle = app
+        .bundleIdentifier()
+        .map(|bundle| bundle.to_string())
+        .unwrap_or_default();
+    let launched = app
+        .launchDate()
+        .map_or(0, |date| date.timeIntervalSinceReferenceDate().to_bits());
     Some((bundle, launched))
 }
 

@@ -19,12 +19,15 @@ uses the old routes. Manual Copy replaces the clipboard as usual.
 
 ## What happens during a dictation
 
-1. At shortcut press Greta binds the external foreground process, bundle ID
-   and launch time. It refuses a changed or unidentified instance, Greta
-   itself, a known foreign focus, a password field identified by AX, or
-   Secure Event Input. It never activates an app. This also holds between
-   starting and stopping a toggle recording. If available, Greta retains the
-   original AX or typing target as a fallback.
+1. At shortcut press Greta binds the external foreground process, plus its
+   bundle ID and launch time when macOS reports them. It refuses a changed
+   instance, Greta itself, a password field identified by AX, or Secure Event
+   Input. If another process owns the focused field (an app's helper or a
+   floating panel), Greta does not paste: it writes to a writable AX caret as
+   with the switch off, keeping line breaks, and otherwise refuses. It never
+   activates an app. This also holds between starting and stopping a toggle
+   recording. If available, Greta retains the original AX or typing target as
+   a fallback.
 2. After recognition the worker waits up to 400 ms for held keys to clear.
    Greta checks the current layout for a Command-V key and rechecks keys,
    focus safety and app identity around the clipboard operations. A stuck key,
