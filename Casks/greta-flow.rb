@@ -1,6 +1,6 @@
 cask "greta-flow" do
-  version "0.4.0"
-  sha256 "2a4261e9666e64e9a7d78ce95b0957779382f5b5fcaef2f66656e92c12966cfd"
+  version "0.6.0"
+  sha256 "95e6af5dc12c754ea94eab9a9ec1f42a68cf362baaf4670cf5b77d4dec8a80a2"
 
   url "https://github.com/matthewkope/greta-flow/releases/download/v#{version}/Greta.Flow_#{version}_aarch64.dmg"
   name "Greta Flow"
