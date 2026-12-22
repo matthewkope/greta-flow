@@ -1,0 +1,57 @@
+GFLOW-3 / PR #22 at f5f774e: live Chromium check (partial: 5 of 6 fields, PID-targeted posting only)
+Test build 0.6.0 (feature test-build, GRETA_TEST_PASTE=pid, isolated config). Page: tools/paste-test plus one added script that reports field values to the local driver.
+Speech: synthetic, through a virtual audio input. Clipboard before each dictation: disposable plain text.
+Times are seconds after the stop shortcut was requested; they include the scripting delay of that keystroke.
+
+[input]
+  value               'The quick brown fox jumps over the lazy dog.'
+  copies              1
+  page events         plain paste #1; plain beforeinput #1 insertFromPaste; plain input #1 insertFromPaste "The quick brown fox jumps over the lazy dog."
+  Cmd+V key-downs from Greta seen by the browser process: 1 (total Greta key events 2: one down, one up)
+  Return events       page 0, synthetic 0
+  route / outcome     compatibility_paste / compatibility_paste_sent_unconfirmed  (focused role reported by Accessibility: None)
+  clipboard           offered at 0.24 s, restored at 0.76 s (0.52 s apart); same contents as before: True
+  frontmost app       unchanged: True
+
+[textarea]
+  value               'The quick brown fox jumps over the lazy dog.'
+  copies              1
+  page events         area paste #1; area beforeinput #1 insertFromPaste; area input #1 insertFromPaste "The quick brown fox jumps over the lazy dog."
+  Cmd+V key-downs from Greta seen by the browser process: 1 (total Greta key events 2: one down, one up)
+  Return events       page 0, synthetic 0
+  route / outcome     compatibility_paste / compatibility_paste_sent_unconfirmed  (focused role reported by Accessibility: None)
+  clipboard           offered at 0.23 s, restored at 0.73 s (0.50 s apart); same contents as before: True
+  frontmost app       unchanged: True
+
+[contenteditable]
+  value               'The quick brown fox jumps over the lazy dog.'
+  copies              1
+  page events         editor paste #1; editor beforeinput #1 insertFromPaste; editor input #1 insertFromPaste "The quick brown fox jumps over the lazy dog."
+  Cmd+V key-downs from Greta seen by the browser process: 1 (total Greta key events 2: one down, one up)
+  Return events       page 0, synthetic 0
+  route / outcome     compatibility_paste / compatibility_paste_sent_unconfirmed  (focused role reported by Accessibility: None)
+  clipboard           offered at 0.22 s, restored at 0.74 s (0.52 s apart); same contents as before: True
+  frontmost app       unchanged: True
+
+[preact]
+  value               'The quick brown fox jumps over the lazy dog.'
+  copies              1
+  page events         controlled paste #1; controlled beforeinput #1 insertFromPaste; controlled input #1 insertFromPaste "The quick brown fox jumps over the lazy dog."
+  framework state     State updates 1 · "The quick brown fox jumps over the lazy dog."
+  Cmd+V key-downs from Greta seen by the browser process: 1 (total Greta key events 2: one down, one up)
+  Return events       page 0, synthetic 0
+  route / outcome     compatibility_paste / compatibility_paste_sent_unconfirmed  (focused role reported by Accessibility: None)
+  clipboard           offered at 0.22 s, restored at 0.74 s (0.52 s apart); same contents as before: True
+  frontmost app       unchanged: True
+
+[shadow]
+  value               'The quick brown fox jumps over the lazy dog.'
+  copies              1
+  page events         nested paste #1; nested beforeinput #1 insertFromPaste; nested input #1 insertFromPaste "The quick brown fox jumps over the lazy dog."
+  Cmd+V key-downs from Greta seen by the browser process: 1 (total Greta key events 2: one down, one up)
+  Return events       page 0, synthetic 0
+  route / outcome     compatibility_paste / compatibility_paste_sent_unconfirmed  (focused role reported by Accessibility: None)
+  clipboard           offered at 0.30 s, restored at 0.82 s (0.52 s apart); same contents as before: True
+  frontmost app       unchanged: True
+
+Not run: iframe field, HID posting, Safari, TextEdit, Terminal.

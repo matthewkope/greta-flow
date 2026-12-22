@@ -1,0 +1,3 @@
+settings-before-after.png | Settings section rendered headlessly from the base branch (left) and this PR (right); switch states stubbed, not a capture of the running app | privacy checked
+chromium-pid-results.txt | Live results for five field types in Chromium with PID-targeted posting: values, page events, Cmd+V count, clipboard timing | privacy checked
+offline-checks.txt | Results of cargo test, fmt, clippy and the test-build bundle at f5f774e | privacy checked

@@ -1,0 +1,12 @@
+Offline checks at f5f774e
+
+cargo test --locked --all-targets
+test result: ok. 231 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.26s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.52s
+test result: ok. 194 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.40s
+test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.69s
+test result: ok. 194 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.55s
+
+cargo fmt --check: exit 0
+cargo clippy --locked --all-targets -- -D warnings: exit 0
+tauri build --debug --features test-build --bundles app: exit 0, bundle version 0.6.0
