@@ -195,21 +195,20 @@ impl Config {
         DEFAULT_TAP.into()
     }
 
-    /// Opt-in `compatibility_paste` key (off by default), kept opaque in
-    /// `extra` so no build rejects (and then resets) a config over its value.
-    /// Only a literal `true` opts in. See `docs/COMPATIBILITY_PASTE.md`.
+    /// Absent in older configs by default. Preserve malformed values but
+    /// fail closed for them, without discarding unrelated privacy settings.
     pub fn compatibility_paste(&self) -> bool {
-        self.extra.get("compatibility_paste") == Some(&serde_json::Value::Bool(true))
+        matches!(
+            self.extra.get("compatibility_paste"),
+            None | Some(serde_json::Value::Bool(true))
+        )
     }
 
-    /// Turning it off removes the key; other settings are untouched.
     pub fn set_compatibility_paste(&mut self, enabled: bool) {
-        if enabled {
-            self.extra
-                .insert("compatibility_paste".into(), serde_json::Value::Bool(true));
-        } else {
-            self.extra.remove("compatibility_paste");
-        }
+        self.extra.insert(
+            "compatibility_paste".into(),
+            serde_json::Value::Bool(enabled),
+        );
     }
 
     pub fn for_app(&self, bundle: Option<&str>) -> Self {
@@ -623,7 +622,7 @@ mod tests {
     fn compatibility_paste_setter_only_touches_its_own_key() {
         let mut cfg: Config =
             serde_json::from_str(r#"{"shortcuts":["Fn"],"history":{"enabled":false}}"#).unwrap();
-        assert!(!cfg.compatibility_paste(), "off by default");
+        assert!(cfg.compatibility_paste(), "on by default");
         cfg.set_compatibility_paste(true);
         assert!(cfg.compatibility_paste());
         let saved = serde_json::to_value(&cfg).unwrap();
@@ -631,13 +630,20 @@ mod tests {
         cfg.set_compatibility_paste(false);
         assert!(!cfg.compatibility_paste());
         let saved = serde_json::to_value(&cfg).unwrap();
-        assert!(saved.get("compatibility_paste").is_none());
+        assert_eq!(saved["compatibility_paste"], false);
+        let mut loaded: Config = serde_json::from_value(saved).unwrap();
+        assert!(!loaded.compatibility_paste());
+        loaded.set_compatibility_paste(true);
+        let loaded: Config =
+            serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
+        assert!(loaded.compatibility_paste());
+        assert!(!loaded.history.enabled);
         assert_eq!(cfg.shortcuts, ["Fn"]);
     }
 
     #[test]
     fn compatibility_paste_key_never_discards_other_settings() {
-        assert!(!Config::default().compatibility_paste());
+        assert!(Config::default().compatibility_paste());
         for (value, enabled) in [
             ("true", true),
             ("false", false),

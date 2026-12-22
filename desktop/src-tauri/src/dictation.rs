@@ -80,9 +80,12 @@ pub(crate) fn start_recording(app: &AppHandle, mode: crate::hotkey::Mode) {
                 None => inject::Target::capture(compatibility)?,
             };
             // Tap dictations are long: deliver to the captured field even if
-            // focus moved meanwhile (Accessibility route only).
+            // focus moved meanwhile (Accessibility route only; paste and
+            // keystroke routes still require the same foreground app).
             target.follow_focus = tap_pid.is_none();
-            if tap_pid.is_some_and(|pid| pid != Some(target.pid)) {
+            // The focused field may belong to a helper process, so compare the
+            // foreground process, not the field's owner.
+            if tap_pid.is_some_and(|pid| pid != inject::frontmost_pid()) {
                 return Err("Destination changed since key-down; use recovery text".into());
             }
             Ok(target)
@@ -288,6 +291,16 @@ pub(crate) fn deliver_result(
     let insertion = std::time::Instant::now();
     let handle = app.clone();
     let recovery_text = text.clone();
+    let paste = app
+        .state::<AppState>()
+        .sessions
+        .lock_repair(|s| s.cancel())
+        .get(id)
+        .and_then(|job| job.target.as_ref())
+        .is_some_and(inject::Target::sends_unconfirmed);
+    if paste {
+        crate::clipboard::wait_for_release(crate::clipboard::input_held, std::thread::sleep);
+    }
     // Acquire the session lock inside the dispatched task, never while waiting
     // on the main thread. Cancellation and stale-result checks still precede
     // every delivery, including work queued before a cancel/new recording.
@@ -295,14 +308,21 @@ pub(crate) fn deliver_result(
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
         let mut route = None;
-        let pasted = sessions
+        let mut pasted = sessions
             .get(id)
             .and_then(|job| job.target.as_ref())
             .is_some_and(inject::Target::sends_unconfirmed);
         let result = deliver_transcript(&mut sessions, id, text, |target, text| {
             let target = target.ok_or("No safe destination captured; use recovery text")?;
             let mut diag = target.diagnostics();
-            let inserted = target.insert(text);
+            let captured = diag.route;
+            let inserted = target.insert(text, &mut diag);
+            // An unsafe snapshot may have used the captured AX or typing fallback.
+            pasted &= inserted.is_ok() && diag.route == captured;
+            if pasted {
+                let app = handle.clone();
+                crate::clipboard::on_unrequested(move || crate::tray::not_pasted(&app, id));
+            }
             if let Err(e) = &inserted {
                 diag.error = Some(e.clone());
             }
@@ -354,6 +374,8 @@ pub(crate) fn deliver_result(
         Ok(false) => "cancelled_or_stale",
         Err(e) => {
             log::warn!("{e}");
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || crate::tray::not_pasted(&handle, id));
             "recoverable"
         }
     }

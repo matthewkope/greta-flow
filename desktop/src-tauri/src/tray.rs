@@ -1,4 +1,4 @@
-//! Tray state and menus. Existing labels and presentation are preserved.
+//! Tray state and menus.
 use crate::commands::open_models_page;
 use crate::hotkey::MAX_SHORTCUTS;
 use crate::locks::MutexExt;
@@ -58,21 +58,65 @@ pub(crate) fn set_tray_state(app: &AppHandle, state: TrayState) {
 }
 
 thread_local! {
-    /// Last applied (state, dark) — skip no-op tray updates so an open
+    /// A failed dictation can be copied even when history is disabled.
+    static MISSED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Last applied (state, missed) — skip no-op tray updates so an open
     /// dropdown isn't disturbed by redundant icon/title writes.
     static LAST_TRAY: std::cell::Cell<Option<(TrayState, bool)>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Never activate a window or let a late clipboard callback mark another job.
+pub(crate) fn not_pasted(app: &AppHandle, id: u64) {
+    let state = app.state::<AppState>();
+    if state.sessions.lock_repair(|s| s.cancel()).id() == Some(id) {
+        MISSED.set(Some(id));
+        // A meeting or dictation in progress owns the tray; the notice appears
+        // when it returns the tray to idle.
+        if !state.meeting.is_active()
+            && !state.is_recording()
+            && !state.processing.load(Ordering::SeqCst)
+        {
+            set_tray_state_on_main(app, TrayState::Idle);
+        }
+        refresh_menu_on_main(app);
+    }
+}
+
+pub(crate) fn clear_miss(app: &AppHandle, id: u64) {
+    if MISSED.get() == Some(id) {
+        MISSED.set(None);
+        if LAST_TRAY.get() == Some((TrayState::Idle, true)) {
+            set_tray_state_on_main(app, TrayState::Idle);
+        }
+        refresh_menu_on_main(app);
+    }
 }
 
 pub(crate) fn set_tray_state_on_main(app: &AppHandle, state: TrayState) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    if LAST_TRAY.with(|c| c.get()) == Some((state, false)) {
+    if let Some(id) = MISSED.get() {
+        if state == TrayState::Recording
+            || app
+                .state::<AppState>()
+                .sessions
+                .lock_repair(|s| s.cancel())
+                .id()
+                != Some(id)
+        {
+            MISSED.set(None);
+            refresh_menu_on_main(app);
+        }
+    }
+    let missed = state == TrayState::Idle && MISSED.get().is_some();
+    if LAST_TRAY.with(|c| c.get()) == Some((state, missed)) {
         return;
     }
-    LAST_TRAY.with(|c| c.set(Some((state, false))));
+    LAST_TRAY.with(|c| c.set(Some((state, missed))));
     let (bytes, title) = match state {
+        TrayState::Idle if missed => (ICON_IDLE, "Not pasted"),
         TrayState::Idle => (ICON_IDLE, ""),
         TrayState::Downloading => (ICON_IDLE, "↓"),
         TrayState::Recording => (ICON_RECORDING, ""),
@@ -263,7 +307,10 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
         let handles = handles.borrow();
         let Some(h) = handles.as_ref() else { return };
 
-        let _ = h.status.set_text(if has_engine {
+        let _ = h.status.set_enabled(MISSED.get().is_some());
+        let _ = h.status.set_text(if MISSED.get().is_some() {
+            "Not pasted — copy last dictation".to_string()
+        } else if has_engine {
             "Greta Flow — Ready".to_string()
         } else {
             "No model — open Model ▸ to download one".to_string()
@@ -353,6 +400,22 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
 
 pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     log::info!("menu event: {id}");
+    if id == "status" {
+        if let Some(id) = MISSED.get() {
+            let state = app.state::<AppState>();
+            let mut sessions = state.sessions.lock_repair(|s| s.cancel());
+            let text = sessions
+                .id()
+                .filter(|current| *current == id)
+                .and_then(|_| sessions.recovery());
+            drop(sessions);
+            if let Some(text) = text {
+                crate::history_cmds::history_copy_text(text);
+            }
+            clear_miss(app, id);
+        }
+        return;
+    }
     if id == "quit" {
         app.exit(0);
         return;
