@@ -1,6 +1,6 @@
 [package]
 name = "gretchen-flow"
-version = "0.5.0"
+version = "0.6.0"
 description = "Push-to-talk voice dictation: press a hotkey, speak, and your words appear wherever your cursor is."
 authors = ["Matthew Kope"]
 license = "MIT"
@@ -30,7 +30,7 @@ tauri-plugin-global-shortcut = "2"
 cpal = "0.15"
 whisper-rs = { version = "0.14", features = ["metal"] }
 enigo = "0.5"
-core-graphics = { version = "0.24", features = ["elcapitan"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
 core-foundation = "0.10"
 coreaudio-sys = { version = "=0.2.18", default-features = false, features = ["core_audio"] }
 objc2 = "0.6"

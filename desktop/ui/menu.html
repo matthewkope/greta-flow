@@ -120,9 +120,14 @@
         <!-- SETTINGS: shortcuts and maintenance -->
         <section class="view" id="view-settings" hidden>
           <h1>SETTINGS</h1>
-          <h2>PUSH-TO-TALK KEYS</h2>
+          <h2>HOLD TO TALK</h2>
           <div id="hotkeys"></div>
           <div class="item" id="hotkey-record"><span class="bullet">+</span><span class="label">add shortcut…</span></div>
+          <h2>TAP TO TALK</h2>
+          <div id="tap-hotkey"></div>
+          <h2>RECORDING</h2>
+          <label class="row"><input type="checkbox" id="recording-indicator" /> Show recording indicator</label>
+          <div id="indicator-error" class="problem" role="alert"></div>
           <div id="meeting-prompt-settings" data-feature="meeting_notes" hidden>
           <h2>MEETING PROMPT</h2>
           <label class="row"><input type="checkbox" id="md-enabled" /> Ask to take notes when a meeting app uses the microphone</label>
@@ -131,9 +136,9 @@
           <div class="msg" id="md-status" role="status"></div>
           <div id="md-apps"></div>
           </div>
-          <h2>TEAMS COMPATIBILITY PASTE</h2>
-          <label class="row"><input type="checkbox" id="cp-enabled" /> Paste into Teams (experimental)</label>
-          <p class="small">Off by default. Used only for the new Microsoft Teams app, and only when Teams reports no focused text field. Greta then puts the transcript on the clipboard for a moment, sends one Cmd+V to Teams (no Enter, no retry), and restores your previous clipboard if nothing has replaced it. While the transcript is on the clipboard, clipboard managers and other apps can read it. Greta can't see which Teams field receives the text, so check it before you send. It is never used when secure input (a password field) is active. Other apps are unchanged.</p>
+          <h2>DICTATION</h2>
+          <label class="row"><input type="checkbox" id="cp-enabled" /> Paste everywhere</label>
+          <p class="small">Greta briefly saves your clipboard in memory and pastes with Cmd+V. Other apps and clipboard managers can read the transcript before Greta restores your clipboard. Turn this off to use Accessibility or typing.</p>
           <div class="msg" id="cp-status" role="status"></div>
           <h2>APP</h2>
           <div class="row">

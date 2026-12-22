@@ -62,7 +62,8 @@ pub(crate) fn set_model(app: &AppHandle, name: &str) {
             Ok(engine) => {
                 *engine_slot = Some(engine);
                 *state.active_model.lock_recover() = cfg.model.clone();
-                *state.cfg.lock_recover() = cfg.clone();
+                // A shortcut mode choice can change while the model loads.
+                state.cfg.lock_recover().model = cfg.model.clone();
                 state.engine_ready.store(true, Ordering::SeqCst);
                 setup_status::phase(&app, generation, &cfg.model, "ready");
                 log::info!("switched model to {name}");
@@ -502,25 +503,26 @@ pub(crate) fn reload_config(app: &AppHandle) {
     let state = app.state::<AppState>();
 
     // Re-register the shortcuts if they changed.
-    let current = state.shortcuts.lock_recover().clone();
     let old = state.cfg.lock_recover().clone();
-    if fresh.shortcuts != current
+    if fresh.shortcuts != old.shortcuts
+        || fresh.tap_shortcut != old.tap_shortcut
         || fresh.cancel_shortcut != old.cancel_shortcut
         || fresh.retry_shortcut != old.retry_shortcut
         || fresh.recovery_shortcut != old.recovery_shortcut
     {
-        if let Err(e) = install_shortcuts(app, &fresh) {
+        if let Err(e) = install_shortcuts(app, &fresh, false) {
             log::error!("reload config: {e}");
             // Keep the live snapshot honest; the invalid file can be corrected
             // and retried on the next reload without losing working shortcuts.
-            fresh.shortcuts = current;
+            fresh.shortcuts = old.shortcuts;
+            fresh.tap_shortcut = old.tap_shortcut;
             fresh.cancel_shortcut = old.cancel_shortcut;
             fresh.retry_shortcut = old.retry_shortcut;
             fresh.recovery_shortcut = old.recovery_shortcut;
         }
     }
 
-    // Swap in the new config (covers hotkey_mode and any future fields).
+    // Swap in the new config.
     let generation = {
         let mut current = state.current_model.lock_recover();
         let generation = reload_generation(
@@ -534,6 +536,7 @@ pub(crate) fn reload_config(app: &AppHandle) {
         generation
     };
 
+    crate::indicator::publish(app);
     refresh_menu(app);
     log::info!("config reloaded");
 
@@ -563,7 +566,7 @@ pub(crate) fn initialize(
         let mut last_worker: Option<std::sync::Weak<crate::parakeet::Engine>> = None;
         for () in tick_rx {
             let state = recovery_app.state::<AppState>();
-            if state.recording.load(Ordering::SeqCst) || state.processing.load(Ordering::SeqCst) {
+            if state.is_recording() || state.processing.load(Ordering::SeqCst) {
                 continue;
             }
             let engine = match state.engine.try_lock() {
@@ -607,16 +610,21 @@ pub(crate) fn initialize(
     let expiry_app = app.handle().clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
-        expiry_app
+        let expired = expiry_app
             .state::<AppState>()
             .sessions
             .lock_repair(|sessions| sessions.cancel())
             .expire();
+        if let Some(id) = expired {
+            let handle = expiry_app.clone();
+            let _ = expiry_app.run_on_main_thread(move || crate::tray::clear_miss(&handle, id));
+        }
         // Reuse the expiry timer, but a helper timeout must never delay audio
         // expiration. At most one tick queues behind an in-progress restart.
         let _ = tick_tx.try_send(());
     });
     crate::tray::initialize(app.handle())?;
+    crate::indicator::initialize(app.handle())?;
 
     // Optional malformed, colliding, or unavailable recovery controls
     // must not prevent the application (or its dictation key) starting.

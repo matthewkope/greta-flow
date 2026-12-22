@@ -20,11 +20,34 @@ pub struct Recording {
 
 #[derive(Default)]
 pub(crate) struct Capture {
+    peak_power: f32,
     samples: Vec<f32>,
     last_speech: Option<std::time::Instant>,
 }
 impl Capture {
+    fn measure(&mut self, mono: &[f32]) {
+        let power = mono.iter().map(|s| s * s).sum::<f32>() / mono.len().max(1) as f32;
+        if power > 0.0001f32.powi(2) {
+            self.last_speech = Some(std::time::Instant::now());
+        }
+        if power.is_finite() {
+            self.peak_power = self.peak_power.max(power);
+        }
+    }
+
+    // Peak block RMS since the previous frame, on a logarithmic scale from
+    // the decoder's silence gate to -12 dBFS. Never animate missing audio.
+    fn take_level(&mut self) -> f32 {
+        let rms = std::mem::take(&mut self.peak_power).sqrt();
+        const FLOOR: f32 = 0.0015;
+        if rms <= FLOOR {
+            return 0.;
+        }
+        ((rms / FLOOR).ln() / (0.25 / FLOOR).ln()).min(1.)
+    }
+
     fn invalidate(&mut self) {
+        self.peak_power = 0.;
         self.samples.clear();
         self.samples.push(f32::NAN);
         self.last_speech = None;
@@ -72,6 +95,7 @@ enum Cmd {
 }
 
 pub struct Recorder {
+    capture: Arc<Mutex<Capture>>,
     tx: Sender<Cmd>,
     start_timeout: std::time::Duration,
 }
@@ -91,9 +115,10 @@ impl Recorder {
         start_timeout: std::time::Duration,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Cmd>();
+        let capture = Arc::new(Mutex::new(Capture::default()));
+        let buffer = Arc::clone(&capture);
         std::thread::spawn(move || {
             let mut stream: Option<S> = None;
-            let buffer: Arc<Mutex<Capture>> = Arc::new(Mutex::new(Capture::default()));
             let mut rate = 16_000u32;
 
             while let Ok(cmd) = rx.recv() {
@@ -143,15 +168,39 @@ impl Recorder {
                 }
             }
         });
-        Self { tx, start_timeout }
+        Self {
+            tx,
+            start_timeout,
+            capture,
+        }
+    }
+
+    pub fn take_level(&self) -> f32 {
+        self.capture
+            .try_lock()
+            .map(|mut buf| buf.take_level())
+            .unwrap_or_default()
     }
 
     pub fn start(&self) {
         let _ = self.tx.send(Cmd::Start(None, None));
     }
 
-    pub fn start_stream(&self, sink: crate::streaming::Input) {
-        let _ = self.tx.send(Cmd::Start(Some(Sink::Stream(sink)), None));
+    /// Queue dictation immediately. The context worker observes open errors
+    /// without blocking the shortcut callback or delaying target capture.
+    pub fn start_dictation(
+        &self,
+        sink: Option<crate::streaming::Input>,
+    ) -> mpsc::Receiver<Result<u32, String>> {
+        let (tx, reply) = mpsc::channel();
+        let started = Started {
+            reply: tx,
+            state: Arc::new(std::sync::atomic::AtomicU8::new(PENDING)),
+        };
+        let _ = self
+            .tx
+            .send(Cmd::Start(sink.map(Sink::Stream), Some(started)));
+        reply
     }
 
     /// Open the microphone for a meeting and report whether it opened, with
@@ -265,11 +314,7 @@ where
                 return;
             }
             let mut buf = buffer.lock_repair(Capture::invalidate);
-            if mono.iter().map(|s| s * s).sum::<f32>() / mono.len().max(1) as f32
-                > 0.0001f32.powi(2)
-            {
-                buf.last_speech = Some(std::time::Instant::now());
-            }
+            buf.measure(&mono);
             if buf.samples.len() + mono.len() > max_samples {
                 // Sentinel invalidates the entire recording instead of silently truncating it.
                 if !buf.samples.last().is_some_and(|v| v.is_nan()) {
@@ -313,6 +358,47 @@ pub fn resample_to_16k(rec: &Recording) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_reports_open_failure_and_resets_level_between_sessions() {
+        let mut failed = false;
+        let recorder = Recorder::spawn_with(
+            move |capture, _| {
+                if !failed {
+                    failed = true;
+                    return Err("no input".into());
+                }
+                capture.lock_recover().measure(&[0.05]);
+                Ok(((), 16000))
+            },
+            std::time::Duration::from_secs(1),
+        );
+        assert!(recorder.start_dictation(None).recv().unwrap().is_err());
+        assert_eq!(recorder.start_dictation(None).recv().unwrap(), Ok(16000));
+        assert!(recorder.take_level() > 0.);
+        recorder.stop();
+        assert_eq!(recorder.take_level(), 0.);
+    }
+
+    #[test]
+    fn level_tracks_voice_and_returns_to_zero_without_speech() {
+        let mut buf = Capture::default();
+        for samples in [&[][..], &[0., 0.], &[0.001, -0.001], &[f32::NAN]] {
+            buf.measure(samples);
+            assert_eq!(buf.take_level(), 0.);
+        }
+        buf.measure(&[-0.01, 0.01]);
+        let quiet = buf.take_level();
+        buf.measure(&[-0.09, 0.09]);
+        buf.measure(&[0., 0.]);
+        let loud = buf.take_level();
+        assert!(0. < quiet && quiet < loud && loud < 1.);
+        assert_eq!(buf.take_level(), 0.);
+        buf.measure(&[1.]);
+        assert_eq!(buf.take_level(), 1.);
+        buf.measure(&[0.; 64]);
+        assert_eq!(buf.take_level(), 0.);
+    }
 
     #[test]
     fn poisoned_capture_is_rejected_and_the_next_capture_is_usable() {

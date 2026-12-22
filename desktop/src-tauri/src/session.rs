@@ -74,14 +74,15 @@ impl Sessions {
             .as_mut()
             .filter(|j| j.id == id && !j.cancelled && !j.delivered)
     }
-    pub fn expire(&mut self) {
+    pub fn expire(&mut self) -> Option<u64> {
         if self
             .current
             .as_ref()
             .is_some_and(|j| Instant::now() >= j.expires)
         {
-            self.current = None;
+            return self.current.take().map(|job| job.id);
         }
+        None
     }
     pub fn cancel(&mut self) {
         self.current = None;
@@ -401,6 +402,22 @@ mod tests {
         assert_eq!(s.recovery().as_deref(), Some("saved"));
         assert!(s.deliver(id, "saved".into(), |_, _| panic!()).is_err());
     }
+    #[test]
+    fn expiry_identifies_only_the_recovery_notice_to_clear() {
+        let mut sessions = Sessions::default();
+        let id = sessions.begin();
+        assert!(sessions
+            .deliver(id, "recovery".into(), |_, _| Err("refused".into()))
+            .is_err());
+        assert_eq!(sessions.expire(), None);
+        assert_eq!(sessions.recovery().as_deref(), Some("recovery"));
+        sessions.current.as_mut().unwrap().expires = Instant::now();
+        assert_eq!(sessions.expire(), Some(id));
+        assert_eq!(sessions.expire(), None);
+        assert!(sessions.recovery().is_none());
+        assert_ne!(sessions.begin(), id);
+    }
+
     #[test]
     fn retry_is_bounded_and_expiring() {
         let mut s = Sessions::default();

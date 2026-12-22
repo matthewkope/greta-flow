@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Greta Flow paste check</title>
+<style>
+  body { margin: 2rem auto; max-width: 60rem; padding: 0 1rem; font: 16px system-ui; color: #192539 }
+  main { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap: 2rem }
+  input, textarea, [contenteditable], iframe { display: block; box-sizing: border-box; width: 100%; padding: .5rem; margin: .4rem 0 1rem; font: inherit; border: 1px solid #778397; border-radius: 4px }
+  iframe { height: 6rem }
+  pre { background: #f1f6fa; padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 16rem }
+  output { display: block; color: #095d58; margin-bottom: 1rem }
+</style>
+<h1>Greta Flow paste check</h1>
+<p>Use disposable text. Dictate once per empty field. Expect one paste, one input and no Return. Reload to reset.</p>
+<main>
+  <section>
+    <label>1 · Input<input id="plain"></label>
+    <label>2 · Textarea<textarea id="area"></textarea></label>
+    3 · Contenteditable<div contenteditable="true" id="editor" role="textbox" aria-label="Editor"></div>
+    <div id="framework">Preact failed to load</div>
+    <div id="shadow"></div>
+    <iframe title="Cross-origin field" src="http://127.0.0.1:FRAME_PORT/frame.html"></iframe>
+    <button type="button">Focus outside the fields</button>
+  </section>
+  <section>
+    <strong>Event log</strong>
+    <pre id="events" aria-live="polite"></pre>
+  </section>
+</main>
+<script src="events.js"></script>
+<script src="preact.js"></script>
+<script>
+  const root = document.querySelector("#shadow").attachShadow({mode: "open"});
+  root.innerHTML = '<label>5 · Shadow DOM<input id="nested" style="display:block;width:95%;padding:.5rem;font:inherit"></label>';
+  const { h, Component, render } = preact;
+  class Controlled extends Component {
+    state = { value: "", updates: 0 };
+    render(_, { value, updates }) {
+      return h("label", null, "4 · Preact controlled input",
+        h("input", { id: "controlled", value,
+          onInput: e => this.setState({ value: e.target.value, updates: updates + 1 }) }),
+        h("output", null, "State updates " + updates + " · " + JSON.stringify(value)));
+    }
+  }
+  const mount = document.querySelector("#framework");
+  mount.replaceChildren();
+  render(h(Controlled), mount);
+</script>

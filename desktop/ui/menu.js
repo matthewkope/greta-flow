@@ -120,11 +120,36 @@ async function renderStatus() {
   return s;
 }
 
+const indicator = document.getElementById("recording-indicator");
+indicator.onchange = async () => {
+  const error = document.getElementById("indicator-error");
+  error.textContent = "";
+  const enabled = indicator.checked;
+  indicator.disabled = true;
+  try {
+    await GF.call("menu_set_recording_indicator", { enabled });
+  } catch (err) {
+    indicator.checked = !enabled;
+    error.textContent = String(err);
+  } finally {
+    indicator.disabled = false;
+  }
+};
+
 function renderShortcuts(s) {
-  const hotkeys = document.getElementById("hotkeys");
-  const removable = s.shortcuts.length > 1;
+  indicator.checked = s.show_recording_indicator;
+  renderGroup("hotkeys", s.hold_shortcuts);
+  renderGroup("tap-hotkey", [s.tap_shortcut]);
+  const add = document.getElementById("hotkey-record");
+  add.classList.toggle("disabled", !s.can_add_shortcut);
+  add.querySelector(".label").textContent = s.can_add_shortcut ? "add shortcut…" : "max 3 shortcuts";
+}
+
+function renderGroup(id, shortcuts) {
+  const hotkeys = document.getElementById(id);
+  const removable = shortcuts.length > 1;
   hotkeys.replaceChildren(
-    ...s.shortcuts.map((accel) =>
+    ...shortcuts.map((accel) =>
       GF.el(
         "div",
         { class: "item", onclick: () => GF.call("menu_change_hotkey", { accel }).catch(() => {}) },
@@ -143,9 +168,6 @@ function renderShortcuts(s) {
       ),
     ),
   );
-  const add = document.getElementById("hotkey-record");
-  add.classList.toggle("disabled", !s.can_add_shortcut);
-  add.querySelector(".label").textContent = s.can_add_shortcut ? "add shortcut…" : "max 3 shortcuts";
 }
 
 const MD_STATUS = { off: "Off.", active: "Watching for meeting apps.", unavailable: "Unavailable: needs macOS 14.2 or later." };

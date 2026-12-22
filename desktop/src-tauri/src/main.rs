@@ -43,6 +43,7 @@ mod commands;
 mod dictation;
 mod dictionary_commands;
 mod hotkey;
+mod indicator;
 mod meeting_cmds;
 mod practice;
 mod setup;
@@ -54,17 +55,15 @@ struct AppState {
     sessions: Mutex<session::Sessions>,
     bindings: Mutex<bindings::Bindings>,
     engine: Arc<Mutex<Option<engine::Engine>>>,
-    recording: AtomicBool,
+    phase: Mutex<indicator::Phase>,
     engine_ready: AtomicBool,
     model_generation: AtomicU64,
     model_status: Mutex<Option<setup_status::ModelStatus>>,
     processing: AtomicBool,
-    /// Active push-to-talk shortcuts (up to 3). "Fn" plus any registered
-    /// accelerators. Editable from the menu/window.
-    shortcuts: Mutex<Vec<String>>,
     /// Bitmask of CGEventFlags for bare-modifier hotkeys currently active
     /// (Fn, Ctrl, Cmd, Alt, Shift) — driven by the low-level flags listener.
     watched_flags: AtomicU64,
+    tap_flag: AtomicU64,
     /// When the recorder window is open to change an existing shortcut, this
     /// holds the accelerator being replaced (None means "add a new one").
     pending_replace: Mutex<Option<String>>,
@@ -84,13 +83,13 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let cfg = config::Config::load();
+    let cfg = config::Config::startup();
     history::configure(cfg.history.clone());
     log::info!(
-        "Gretchen Flow starting (model: {}, shortcuts: {}, mode: {})",
+        "Gretchen Flow starting (model: {}, hold: {}, tap: {})",
         cfg.model,
         cfg.shortcuts.join(", "),
-        cfg.hotkey_mode
+        cfg.tap_shortcut
     );
 
     let startup_plan = bindings::Plan::startup(&cfg);
@@ -122,6 +121,8 @@ fn main() {
             commands::compatibility_paste_state,
             commands::compatibility_paste_set,
             commands::menu_state,
+            commands::menu_set_hotkey_mode,
+            commands::menu_set_recording_indicator,
             commands::menu_choose_model,
             commands::menu_model_from_file,
             commands::menu_remove_hotkey,
@@ -129,6 +130,9 @@ fn main() {
             commands::menu_change_hotkey,
             commands::hotkey_replace_target,
             commands::remove_pending_hotkey,
+            indicator::indicator_state,
+            indicator::indicator_level,
+            indicator::indicator_stop,
             commands::cancel_dictation,
             commands::recover_dictation,
             commands::retry_dictation,
@@ -179,13 +183,13 @@ fn main() {
             sessions: Mutex::new(session::Sessions::default()),
             bindings: Mutex::new(bindings::Bindings::default()),
             engine: Arc::new(Mutex::new(None)),
-            recording: AtomicBool::new(false),
+            phase: Mutex::new(indicator::Phase::Idle),
             engine_ready: AtomicBool::new(false),
             model_generation: AtomicU64::new(0),
             model_status: Mutex::new(None),
             processing: AtomicBool::new(false),
-            shortcuts: Mutex::new(cfg.shortcuts.clone()),
             watched_flags: AtomicU64::new(startup_plan.watched),
+            tap_flag: AtomicU64::new(startup_plan.tap_flag),
             pending_replace: Mutex::new(None),
             current_model: Mutex::new(cfg.model.clone()),
             active_model: Mutex::new(cfg.model.clone()),

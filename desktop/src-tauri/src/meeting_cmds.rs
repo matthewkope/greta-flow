@@ -29,7 +29,7 @@ pub(crate) fn meeting_start(app: AppHandle, source: Option<String>) -> Result<()
     {
         // Same lock dictation holds while it claims the microphone.
         let _sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
-        if state.recording.load(Ordering::SeqCst) || state.processing.load(Ordering::SeqCst) {
+        if state.is_recording() || state.processing.load(Ordering::SeqCst) {
             return Err("Dictation is in progress. Try again when it finishes.".into());
         }
         state.meeting.reserve()?;
