@@ -59,8 +59,11 @@ const refresh = async () => {
   menu = await invoke("menu_state");
   const accel = menu.shortcuts[0];
   const key = accel === "Fn" ? "the 🌐 Globe/Fn key" : accel || "your hotkey";
-  $("practice-key").textContent = key;
-  $("finish-key").textContent = key;
+  const instructions = menu.hotkey_mode === "hold"
+    ? `Hold ${key}, speak, then let go.`
+    : `Tap ${key}, speak, then tap again or click Stop.`;
+  $("practice-key").textContent = instructions;
+  $("finish-key").textContent = instructions;
   renderModel();
   return menu;
 };

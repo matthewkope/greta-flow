@@ -117,7 +117,12 @@
         <!-- SETTINGS: shortcuts and maintenance -->
         <section class="view" id="view-settings" hidden>
           <h1>SETTINGS</h1>
-          <h2>PUSH-TO-TALK KEYS</h2>
+          <h2>DICTATION SHORTCUTS</h2>
+          <div class="row" role="radiogroup" aria-label="Dictation mode">
+            <label><input type="radio" name="hotkey-mode" value="hold" /> Hold to talk</label>
+            <label><input type="radio" name="hotkey-mode" value="toggle" /> Tap to start/stop</label>
+          </div>
+          <div id="mode-error" class="problem" role="alert"></div>
           <div id="hotkeys"></div>
           <div class="item" id="hotkey-record"><span class="bullet">+</span><span class="label">add shortcut…</span></div>
           <h2>MEETING PROMPT</h2>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dictation</title>
+<style>
+@font-face { font-family: "PixelOperator"; src: url("fonts/PixelOperator-Bold.ttf"); }
+body { margin: 0; overflow: hidden; }
+button {
+  display: flex; align-items: center; justify-content: center; gap: 12px; box-sizing: border-box;
+  width: 100vw; height: 100vh; border-radius: 10px; border: 2px solid white;
+  background: black; color: white; font: 18px "PixelOperator", monospace; cursor: pointer;
+}
+button:enabled:hover { background: #303038; }
+button:disabled { opacity: 1; cursor: default; }
+svg { color: #ff605e; }
+button:disabled svg { display: none; }
+button:disabled::before {
+  content: ""; width: 13px; height: 13px; border: 2px solid #ffffff55; border-top-color: white;
+  border-radius: 50%; animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#wave:not([hidden]) { display: flex; align-items: center; gap: 2px; color: #8be9ff; }
+i { width: 2px; height: 2px; background: currentColor; border-radius: 2px; }
+</style>
+<button aria-label="Stop recording">
+  <svg aria-hidden="true" width="18" height="22" viewBox="0 0 18 22">
+    <rect x="5" y="1" width="8" height="13" rx="4" fill="currentColor"/>
+    <path d="M2 9v1a7 7 0 0 0 14 0V9M9 17v4M5 21h8" fill="none" stroke="currentColor" stroke-width="2"/>
+  </svg>
+  <span id="wave"></span><span id="label">Stop</span>
+</button>
+<script src="indicator.js"></script>
+</html>

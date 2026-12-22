@@ -42,6 +42,7 @@ mod commands;
 mod dictation;
 mod dictionary_commands;
 mod hotkey;
+mod indicator;
 mod meeting_cmds;
 mod practice;
 mod setup;
@@ -53,7 +54,7 @@ struct AppState {
     sessions: Mutex<session::Sessions>,
     bindings: Mutex<bindings::Bindings>,
     engine: Arc<Mutex<Option<engine::Engine>>>,
-    recording: AtomicBool,
+    phase: Mutex<indicator::Phase>,
     engine_ready: AtomicBool,
     model_generation: AtomicU64,
     model_status: Mutex<Option<setup_status::ModelStatus>>,
@@ -83,7 +84,7 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let cfg = config::Config::load();
+    let cfg = config::Config::startup();
     history::configure(cfg.history.clone());
     log::info!(
         "Gretchen Flow starting (model: {}, shortcuts: {}, mode: {})",
@@ -120,6 +121,7 @@ fn main() {
             commands::compatibility_paste_state,
             commands::compatibility_paste_set,
             commands::menu_state,
+            commands::menu_set_hotkey_mode,
             commands::menu_choose_model,
             commands::menu_model_from_file,
             commands::menu_remove_hotkey,
@@ -127,6 +129,9 @@ fn main() {
             commands::menu_change_hotkey,
             commands::hotkey_replace_target,
             commands::remove_pending_hotkey,
+            indicator::indicator_state,
+            indicator::indicator_level,
+            indicator::indicator_stop,
             commands::cancel_dictation,
             commands::recover_dictation,
             commands::retry_dictation,
@@ -177,7 +182,7 @@ fn main() {
             sessions: Mutex::new(session::Sessions::default()),
             bindings: Mutex::new(bindings::Bindings::default()),
             engine: Arc::new(Mutex::new(None)),
-            recording: AtomicBool::new(false),
+            phase: Mutex::new(indicator::Phase::Idle),
             engine_ready: AtomicBool::new(false),
             model_generation: AtomicU64::new(0),
             model_status: Mutex::new(None),

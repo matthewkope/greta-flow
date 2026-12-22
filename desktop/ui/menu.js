@@ -94,7 +94,22 @@ async function renderStatus() {
   return s;
 }
 
+const modeOptions = document.querySelectorAll('input[name="hotkey-mode"]');
+for (const option of modeOptions) {
+  option.onchange = async () => {
+    const error = document.getElementById("mode-error");
+    error.textContent = "";
+    try {
+      await GF.call("menu_set_hotkey_mode", { mode: option.value });
+    } catch (err) {
+      error.textContent = String(err);
+      renderShortcuts(await GF.call("menu_state"));
+    }
+  };
+}
+
 function renderShortcuts(s) {
+  for (const option of modeOptions) option.checked = option.value === s.hotkey_mode;
   const hotkeys = document.getElementById("hotkeys");
   const removable = s.shortcuts.length > 1;
   hotkeys.replaceChildren(
