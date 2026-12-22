@@ -9,7 +9,7 @@
 # Signs with the existing "Gretchen Flow Signing" identity only. This script
 # never creates or exports certificates or keys, never installs or copies the
 # app to /Applications, never quits or launches apps, and never touches TCC.
-# compatibility_paste stays off until it is set in that build's own config.
+# Paste everywhere defaults to on, as in the other builds.
 set -euo pipefail
 
 CERT="Gretchen Flow Signing"

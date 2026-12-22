@@ -1,4 +1,4 @@
-//! Experimental compatibility paste: macOS pasteboard, key-state, and timer
+//! Paste everywhere: macOS pasteboard, key-state, and timer
 //! primitives. The route logic and its tests live in `inject.rs`; this module
 //! only touches AppKit and is used on the main thread.
 //!
@@ -29,31 +29,19 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSData, NSString};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const PLAIN_TEXT: &str = "public.utf8-plain-text";
-/// Text formats (and small text metadata browsers attach to copied text) that
-/// are copied back after a paste. Any other format, including files, images,
-/// promised data, and concealed/transient content, makes the clipboard
-/// unrestorable, so the paste is refused before the clipboard is touched.
-const RESTORABLE: &[&str] = &[
-    PLAIN_TEXT,
-    "public.utf16-plain-text",
-    "public.utf16-external-plain-text",
-    "public.rtf",
-    "public.html",
-    "public.url",
-    "org.chromium.source-url",
-];
 /// nspasteboard.org conventions read by clipboard managers.
 const TRANSIENT: &str = "org.nspasteboard.TransientType";
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
-const MAX_ITEMS: usize = 4;
-const MAX_BYTES: usize = 1 << 20;
-/// How long the transcript stays offered waiting for a request. With no
-/// request by then it is withdrawn and the previous clipboard is not restored.
+const MAX_ITEMS: usize = 256;
+const MAX_BYTES: usize = 64 << 20;
+const SNAPSHOT_LIMIT: Duration = Duration::from_millis(250);
+/// Leave the withdrawn offer in place while a delayed Cmd+V drains.
+const LATE_PASTE_GRACE: Duration = Duration::from_secs(2);
+/// How long the transcript stays offered waiting for a request.
 pub(crate) const REQUEST_DEADLINE_SECONDS: f64 = 1.5;
 /// After a request, how long before the previous clipboard is restored.
 pub(crate) const RESTORE_GRACE_SECONDS: f64 = 0.5;
@@ -71,62 +59,83 @@ pub(crate) struct Saved {
 pub(crate) struct Lease {
     generation: isize,
     provider: Retained<Provider>,
+    on_miss: Option<Box<dyn FnOnce()>>,
 }
 
-pub(crate) fn snapshot() -> Result<Saved, String> {
-    let refuse =
-        || "Clipboard holds content that cannot be restored; use recovery text".to_string();
+/// Check every item's metadata before reading any payload. Preserve all
+/// representations in item order or abandon the entire snapshot. A synchronous
+/// AppKit call can overrun the budget, so check again after the last one.
+fn prepare_items<T>(
+    kinds: &[Vec<String>],
+    elapsed: impl Fn() -> Duration,
+    new: impl Fn() -> T,
+    mut copy: impl FnMut(usize, &str, &T, usize) -> Option<usize>,
+) -> Option<Vec<T>> {
+    if kinds.len() > MAX_ITEMS
+        || kinds.iter().any(|types| {
+            types.is_empty()
+                || types
+                    .iter()
+                    .any(|t| matches!(t.as_str(), CONCEALED | TRANSIENT))
+        })
+    {
+        return None;
+    }
+    let mut remaining = MAX_BYTES;
+    let mut saved = Vec::with_capacity(kinds.len());
+    for (index, types) in kinds.iter().enumerate() {
+        let item = new();
+        for kind in types {
+            if elapsed() >= SNAPSHOT_LIMIT {
+                return None;
+            }
+            remaining = remaining.checked_sub(copy(index, kind, &item, remaining)?)?;
+        }
+        saved.push(item);
+    }
+    (elapsed() < SNAPSHOT_LIMIT).then_some(saved)
+}
+
+/// None means the clipboard must be left alone. A concurrent copy aborts
+/// delivery altogether.
+pub(crate) fn snapshot() -> Result<Option<Saved>, String> {
+    let start = Instant::now();
     let pasteboard = NSPasteboard::generalPasteboard();
     let generation = pasteboard.changeCount();
-    // nil is a read error, not an empty clipboard.
-    let items = pasteboard
-        .pasteboardItems()
-        .ok_or("Cannot read the clipboard; use recovery text")?;
+    let Some(items) = pasteboard.pasteboardItems() else {
+        return Ok(None);
+    };
     if items.len() > MAX_ITEMS {
-        return Err(refuse());
+        return Ok(None);
     }
-    // Check every item's types before requesting any payload, so a refused
-    // (for example concealed) clipboard is never materialized into Greta.
     let kinds: Vec<Vec<String>> = items
         .iter()
         .map(|item| item.types().iter().map(|kind| kind.to_string()).collect())
         .collect();
-    if kinds
-        .iter()
-        .flatten()
-        .any(|kind| !RESTORABLE.contains(&kind.as_str()))
-    {
-        return Err(refuse());
-    }
-    // Every restore item is prepared here, before the transcript is
-    // published, so a restore never has to fail after a request.
-    let mut saved = Vec::with_capacity(items.len());
-    let mut bytes = 0usize;
-    for (item, kinds) in items.iter().zip(kinds) {
-        let copy = NSPasteboardItem::new();
-        for kind in kinds {
-            let kind = NSString::from_str(&kind);
-            let data = item.dataForType(&kind).ok_or_else(refuse)?;
-            // Bound what Greta keeps; AppKit may already have materialized
-            // the native representation.
+    let saved = prepare_items(
+        &kinds,
+        || start.elapsed(),
+        NSPasteboardItem::new,
+        |index, kind, copy, remaining| {
+            let kind = NSString::from_str(kind);
+            let data = items.objectAtIndex(index).dataForType(&kind)?;
             let length = data.length();
-            if length > MAX_BYTES - bytes {
-                return Err(refuse());
-            }
-            bytes += length;
-            if !copy.setData_forType(&data, &kind) {
-                return Err(refuse());
-            }
-        }
-        saved.push(ProtocolObject::from_retained(copy));
-    }
+            (length <= remaining
+                && start.elapsed() < SNAPSHOT_LIMIT
+                && copy.setData_forType(&data, &kind))
+            .then_some(length)
+        },
+    );
     if pasteboard.changeCount() != generation {
         return Err("Clipboard changed while reading; use recovery text".into());
     }
-    Ok(Saved {
+    Ok(saved.map(|items| Saved {
         generation,
-        items: saved,
-    })
+        items: items
+            .into_iter()
+            .map(ProtocolObject::from_retained)
+            .collect(),
+    }))
 }
 
 /// Offer `text` lazily as plain text, replacing exactly the snapshotted
@@ -159,6 +168,7 @@ pub(crate) fn write(text: &str, saved: &Saved) -> Result<Lease, Option<Lease>> {
     let lease = Lease {
         generation,
         provider,
+        on_miss: None,
     };
     let item = ProtocolObject::<dyn NSPasteboardWriting>::from_retained(item);
     let items = NSArray::from_retained_slice(&[item]);
@@ -212,16 +222,22 @@ pub(crate) fn restore(lease: &Lease, saved: Saved) -> Restore {
 /// withdrawn request receives nothing. A request may come from a clipboard
 /// utility, so it is never proof of insertion.
 pub(crate) struct Offer {
-    text: Mutex<Option<String>>,
-    requested: AtomicBool,
+    state: Mutex<OfferState>,
     deadline: Instant,
+}
+
+struct OfferState {
+    text: Option<String>,
+    requested: Option<Instant>,
 }
 
 impl Offer {
     pub(crate) fn new(text: &str, deadline: Instant) -> Self {
         Self {
-            text: Mutex::new(Some(text.to_owned())),
-            requested: AtomicBool::new(false),
+            state: Mutex::new(OfferState {
+                text: Some(text.to_owned()),
+                requested: None,
+            }),
             deadline,
         }
     }
@@ -231,13 +247,14 @@ impl Offer {
             self.withdraw();
             return None;
         }
-        let text = self.text.lock().ok()?.take()?;
-        self.requested.store(true, Ordering::SeqCst);
+        let mut state = self.state.lock().ok()?;
+        let text = state.text.take()?;
+        state.requested = Some(now);
         Some(text)
     }
 
     pub(crate) fn withdraw(&self) {
-        self.text.lock().map(|mut text| text.take()).ok();
+        self.state.lock().map(|mut state| state.text.take()).ok();
     }
 
     pub(crate) fn expired(&self, now: Instant) -> bool {
@@ -245,7 +262,11 @@ impl Offer {
     }
 
     pub(crate) fn requested(&self) -> bool {
-        self.requested.load(Ordering::SeqCst)
+        self.requested_at().is_some()
+    }
+
+    fn requested_at(&self) -> Option<Instant> {
+        self.state.lock().ok()?.requested
     }
 }
 
@@ -313,6 +334,17 @@ pub(crate) fn input_held() -> bool {
     unsafe {
         CGEventSourceFlagsState(HID_STATE) & MODIFIERS != 0
             || (0..0x80).any(|key| key != 0x39 && CGEventSourceKeyState(HID_STATE, key))
+    }
+}
+
+/// Run on the recognition worker, never on the hotkey or main thread.
+/// Delivery checks live state again even if this bounded wait times out.
+pub(crate) fn wait_for_release(held: impl Fn() -> bool, pause: impl Fn(Duration)) {
+    for _ in 0..40 {
+        if !held() {
+            break;
+        }
+        pause(Duration::from_millis(10));
     }
 }
 
@@ -386,7 +418,11 @@ pub(crate) fn paste_key() -> Option<u16> {
 
 /// Post exactly one Command+key down/up pair to `pid`. Both events are created
 /// before either is posted, so an error means nothing was sent.
-pub(crate) fn post_paste(pid: i32, key: u16) -> Result<(), String> {
+pub(crate) fn post_paste(
+    pid: i32,
+    key: u16,
+    still_safe: impl FnOnce() -> bool,
+) -> Result<(), String> {
     let error = || "Cannot create paste event; transcript retained for recovery".to_string();
     let source = CGEventSource::new(CGEventSourceStateID::Private).map_err(|_| error())?;
     let down = CGEvent::new_keyboard_event(source.clone(), key, true).map_err(|_| error())?;
@@ -394,8 +430,21 @@ pub(crate) fn post_paste(pid: i32, key: u16) -> Result<(), String> {
     for event in [&down, &up] {
         event.set_flags(CGEventFlags::CGEventFlagCommand);
     }
-    down.post_to_pid(pid);
-    up.post_to_pid(pid);
+    // Evidence builds can compare methods on separate dictations. Never
+    // switch methods on a retry or expose the override in a release build.
+    let hid =
+        cfg!(feature = "test-build") && std::env::var("GRETA_TEST_PASTE").as_deref() == Ok("hid");
+    if !still_safe() {
+        return Err("Destination or key state changed before paste".into());
+    }
+    if hid {
+        use core_graphics::event::CGEventTapLocation;
+        down.post(CGEventTapLocation::HID);
+        up.post(CGEventTapLocation::HID);
+    } else {
+        down.post_to_pid(pid);
+        up.post_to_pid(pid);
+    }
     Ok(())
 }
 
@@ -412,7 +461,11 @@ thread_local! {
 /// Callers schedule only into an empty slot: a new paste refuses while one is
 /// pending, and the timer takes its slot before scheduling the grace step.
 pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
-    let delay = cleanup_delay(stage, lease.provider.ivars(), Instant::now()).as_secs_f64();
+    let mut delay = cleanup_delay(stage, lease.provider.ivars(), Instant::now());
+    if stage == Stage::Offered {
+        // Observe an early request without blocking the provider or main loop.
+        delay = delay.min(Duration::from_millis(25));
+    }
     PENDING.with(|p| {
         let mut p = p.borrow_mut();
         debug_assert!(
@@ -424,6 +477,10 @@ pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
     extern "C" fn fire(_: CFRunLoopTimerRef, _: *mut c_void) {
         let pending = PENDING.with(|p| p.borrow_mut().take());
         if let Some((lease, saved, stage, step)) = pending {
+            if stage == Stage::Offered && !requested(&lease) && !expired(&lease) {
+                defer(lease, saved, stage, step);
+                return;
+            }
             step(lease, saved, stage);
         }
     }
@@ -435,7 +492,7 @@ pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
         copyDescription: None,
     };
     let timer = CFRunLoopTimer::new(
-        unsafe { CFAbsoluteTimeGetCurrent() } + delay,
+        unsafe { CFAbsoluteTimeGetCurrent() } + delay.as_secs_f64(),
         0.,
         0,
         0,
@@ -445,13 +502,29 @@ pub(crate) fn defer(lease: Lease, saved: Saved, stage: Stage, step: Step) {
     CFRunLoop::get_main().add_timer(&timer, unsafe { kCFRunLoopCommonModes });
 }
 
-/// When the next cleanup step fires, from `now`: the request step at the
-/// offer's write-relative deadline (never a fresh full delay), the grace step a
-/// fixed grace later.
+/// Called on the main thread immediately after a successful post.
+pub(crate) fn on_unrequested(callback: impl FnOnce() + 'static) {
+    PENDING.with(|p| {
+        if let Some((lease, ..)) = p.borrow_mut().as_mut() {
+            lease.on_miss = Some(Box::new(callback));
+        }
+    });
+}
+
+pub(crate) fn notify_miss(lease: &mut Lease) {
+    if let Some(callback) = lease.on_miss.take() {
+        callback();
+    }
+}
+
 pub(crate) fn cleanup_delay(stage: Stage, offer: &Offer, now: Instant) -> Duration {
     match stage {
+        Stage::Offered if offer.requested() => Duration::ZERO,
         Stage::Offered => offer.deadline.saturating_duration_since(now),
-        Stage::Requested => Duration::from_secs_f64(RESTORE_GRACE_SECONDS),
+        Stage::Requested => (offer.requested_at().unwrap_or(now)
+            + Duration::from_secs_f64(RESTORE_GRACE_SECONDS))
+        .saturating_duration_since(now),
+        Stage::Withdrawn => LATE_PASTE_GRACE,
     }
 }
 
@@ -472,6 +545,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn snapshot_preserves_every_type_and_item_in_order() {
+        let kinds = vec![
+            vec![PLAIN_TEXT.into(), "public.rtf".into(), "public.html".into()],
+            vec!["public.png".into(), "public.tiff".into()],
+            vec!["public.file-url".into(), "custom.metadata".into()],
+            vec!["public.file-url".into()],
+        ];
+        let mut bytes = 0;
+        let saved = prepare_items(
+            &kinds,
+            || Duration::ZERO,
+            RefCell::<Vec<String>>::default,
+            |index, kind, item, remaining| {
+                assert_eq!(remaining, MAX_BYTES - bytes);
+                let mut item = item.borrow_mut();
+                assert_eq!(kinds[index][item.len()], kind);
+                item.push(kind.into());
+                bytes += kind.len();
+                Some(kind.len())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            saved
+                .into_iter()
+                .map(RefCell::into_inner)
+                .collect::<Vec<_>>(),
+            kinds
+        );
+        assert_eq!(
+            prepare_items(&[], || Duration::ZERO, || (), |_, _, _, _| unreachable!()),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn unsafe_or_incomplete_snapshot_never_publishes_partial_data() {
+        for marker in [CONCEALED, TRANSIENT] {
+            let kinds = [vec![PLAIN_TEXT.into()], vec![marker.into()]];
+            assert!(prepare_items(
+                &kinds,
+                || Duration::ZERO,
+                || (),
+                |_, _, _, _| panic!("must check all markers before reading any data")
+            )
+            .is_none());
+        }
+        let kinds = [vec![PLAIN_TEXT.into()], vec!["public.tiff".into()]];
+        for last in [None, Some(MAX_BYTES)] {
+            assert!(prepare_items(
+                &kinds,
+                || Duration::ZERO,
+                || (),
+                |index, _, _, _| if index == 0 { Some(1) } else { last }
+            )
+            .is_none());
+        }
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        assert!(prepare_items(
+            &kinds,
+            || elapsed.get(),
+            || (),
+            |_, _, _, _| {
+                elapsed.set(SNAPSHOT_LIMIT);
+                Some(1)
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn waiting_for_a_stuck_key_is_bounded() {
+        let waited = std::cell::Cell::new(Duration::ZERO);
+        wait_for_release(|| true, |step| waited.set(waited.get() + step));
+        assert_eq!(waited.get(), Duration::from_millis(400));
+        wait_for_release(|| false, |_| panic!("already released"));
+    }
+
+    #[test]
     fn cleanup_steps_fire_at_the_documented_times() {
         // docs/COMPATIBILITY_PASTE.md: the request deadline is 1.5 s after the
         // write and the grace is 0.5 s. 800 ms of checks before the chord
@@ -487,9 +639,18 @@ mod tests {
             cleanup_delay(Stage::Offered, &offer, write + Duration::from_millis(1600)),
             Duration::ZERO
         );
+        assert_eq!(offer.supply(scheduled).as_deref(), Some("text"));
         assert_eq!(
             cleanup_delay(Stage::Requested, &offer, scheduled),
             Duration::from_millis(500)
+        );
+        assert_eq!(
+            cleanup_delay(
+                Stage::Requested,
+                &offer,
+                scheduled + Duration::from_millis(25)
+            ),
+            Duration::from_millis(475)
         );
     }
 

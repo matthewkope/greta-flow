@@ -27,8 +27,9 @@ pub(crate) fn start_recording(app: &AppHandle) {
         return;
     }
     let snapshot = state.cfg.lock_recover().clone();
-    // Bind the opt-in paste route (experiment build only) to the app instance
-    // in front at key-down. No Accessibility or keyboard-layout calls here.
+    // Bind tap mode to the foreground process before scheduling any UI or AX
+    // work. A delayed capture must never redirect the paragraph to another app.
+    let tap_pid = (snapshot.hotkey_mode != "hold").then(inject::frontmost_pid);
     let compatibility = inject::Compatibility::at_key_down(snapshot.compatibility_paste());
     let (context_tx, context_rx) = std::sync::mpsc::channel();
     let (config_tx, config_rx) = std::sync::mpsc::channel();
@@ -67,10 +68,14 @@ pub(crate) fn start_recording(app: &AppHandle) {
         let target = match inject::on_main_thread(&capture_app, move || {
             // The onboarding practice step is checked first and never queries
             // Accessibility; everything else uses the external capture.
-            match crate::practice::capture(&practice_app) {
-                Some(practice) => Ok(practice),
-                None => inject::Target::capture(compatibility),
+            let target = match crate::practice::capture(&practice_app) {
+                Some(practice) => practice,
+                None => inject::Target::capture(compatibility)?,
+            };
+            if tap_pid.is_some_and(|pid| pid != Some(target.pid)) {
+                return Err("Destination changed since key-down; use recovery text".into());
             }
+            Ok(target)
         }) {
             Ok(target) => Some(target),
             Err(error) => {
@@ -237,6 +242,16 @@ pub(crate) fn deliver_result(
     let insertion = std::time::Instant::now();
     let handle = app.clone();
     let recovery_text = text.clone();
+    let paste = app
+        .state::<AppState>()
+        .sessions
+        .lock_repair(|s| s.cancel())
+        .get(id)
+        .and_then(|job| job.target.as_ref())
+        .is_some_and(inject::Target::sends_unconfirmed);
+    if paste {
+        crate::clipboard::wait_for_release(crate::clipboard::input_held, std::thread::sleep);
+    }
     // Acquire the session lock inside the dispatched task, never while waiting
     // on the main thread. Cancellation and stale-result checks still precede
     // every delivery, including work queued before a cancel/new recording.
@@ -244,14 +259,21 @@ pub(crate) fn deliver_result(
         let state = handle.state::<AppState>();
         let mut sessions = state.sessions.lock_repair(|sessions| sessions.cancel());
         let mut route = None;
-        let pasted = sessions
+        let mut pasted = sessions
             .get(id)
             .and_then(|job| job.target.as_ref())
             .is_some_and(inject::Target::sends_unconfirmed);
         let result = sessions.deliver(id, text, |target, text| {
             let target = target.ok_or("No safe destination captured; use recovery text")?;
             let mut diag = target.diagnostics();
-            let inserted = target.insert(text);
+            let captured = diag.route;
+            let inserted = target.insert(text, &mut diag);
+            // An unsafe snapshot may have used the captured AX or typing fallback.
+            pasted &= inserted.is_ok() && diag.route == captured;
+            if pasted {
+                let app = handle.clone();
+                crate::clipboard::on_unrequested(move || crate::tray::not_pasted(&app, id));
+            }
             if let Err(e) = &inserted {
                 diag.error = Some(e.clone());
             }
@@ -303,6 +325,8 @@ pub(crate) fn deliver_result(
         Ok(false) => "cancelled_or_stale",
         Err(e) => {
             log::warn!("{e}");
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || crate::tray::not_pasted(&handle, id));
             "recoverable"
         }
     }

@@ -607,11 +607,15 @@ pub(crate) fn initialize(
     let expiry_app = app.handle().clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
-        expiry_app
+        let expired = expiry_app
             .state::<AppState>()
             .sessions
             .lock_repair(|sessions| sessions.cancel())
             .expire();
+        if let Some(id) = expired {
+            let handle = expiry_app.clone();
+            let _ = expiry_app.run_on_main_thread(move || crate::tray::clear_miss(&handle, id));
+        }
         // Reuse the expiry timer, but a helper timeout must never delay audio
         // expiration. At most one tick queues behind an in-progress restart.
         let _ = tick_tx.try_send(());
