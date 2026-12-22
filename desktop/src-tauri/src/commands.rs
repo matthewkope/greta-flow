@@ -155,13 +155,13 @@ pub(crate) fn menu_state(app: AppHandle) -> MenuState {
     MenuState {
         has_engine,
         status: if has_engine {
-            format!("READY · {} · {hotkey_mode}", shortcuts.join(" / "))
+            "READY".to_string()
         } else {
             "NO MODEL — PICK ONE BELOW".to_string()
         },
         models,
         custom_model,
-        can_add_shortcut: hotkey_mode == "hold" && shortcuts.len() < MAX_SHORTCUTS,
+        can_add_shortcut: hold_shortcuts.len() < MAX_SHORTCUTS,
         shortcuts,
         hotkey_mode,
         hold_shortcuts,

@@ -112,8 +112,8 @@ pub(crate) struct MenuHandles {
     hist: Vec<MenuItem<tauri::Wry>>,
     model_items: Vec<CheckMenuItem<tauri::Wry>>,
     model_custom: CheckMenuItem<tauri::Wry>,
-    hold: CheckMenuItem<tauri::Wry>,
-    tap: CheckMenuItem<tauri::Wry>,
+    hold: Submenu<tauri::Wry>,
+    tap: MenuItem<tauri::Wry>,
     /// Up to MAX_SHORTCUTS slots, each showing an active shortcut (click to
     /// remove) or "(empty)" when unused.
     hotkey_slots: Vec<MenuItem<tauri::Wry>>,
@@ -187,36 +187,20 @@ pub(crate) fn build_menu(app: &AppHandle) -> tauri::Result<MenuHandles> {
     )?)?;
     menu.append(&model_menu)?;
 
-    let hotkey_menu = Submenu::with_id(app, "hotkey-menu", "Dictation Shortcuts", true)?;
-    let hold = CheckMenuItem::with_id(
-        app,
-        "hotkey-mode-hold",
-        "Hold to talk",
-        true,
-        false,
-        None::<&str>,
-    )?;
-    let tap = CheckMenuItem::with_id(
-        app,
-        "hotkey-mode-toggle",
-        "Tap to start/stop",
-        true,
-        false,
-        None::<&str>,
-    )?;
-    hotkey_menu.append(&hold)?;
-    hotkey_menu.append(&tap)?;
-    hotkey_menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let hold = Submenu::with_id(app, "hold-shortcuts", "Hold to talk", true)?;
+    let tap = MenuItem::with_id(app, "tap-shortcut", "Tap to talk", true, None::<&str>)?;
     let mut hotkey_slots = Vec::new();
     for i in 0..MAX_SHORTCUTS {
         let item = MenuItem::with_id(app, format!("hotkey-slot-{i}"), "—", false, None::<&str>)?;
-        hotkey_menu.append(&item)?;
+        hold.append(&item)?;
         hotkey_slots.push(item);
     }
-    hotkey_menu.append(&PredefinedMenuItem::separator(app)?)?;
-    let hotkey_add = MenuItem::with_id(app, "add-hotkey", "Add Shortcut…", true, None::<&str>)?;
-    hotkey_menu.append(&hotkey_add)?;
-    menu.append(&hotkey_menu)?;
+    hold.append(&PredefinedMenuItem::separator(app)?)?;
+    let hotkey_add =
+        MenuItem::with_id(app, "add-hotkey", "Add Hold Shortcut…", true, None::<&str>)?;
+    hold.append(&hotkey_add)?;
+    menu.append(&hold)?;
+    menu.append(&tap)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     for (id, label) in WINDOW_ITEMS {
         menu.append(&MenuItem::with_id(app, *id, *label, true, None::<&str>)?)?;
@@ -269,9 +253,9 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
     let state = app.state::<AppState>();
     let recent = history::recent(HISTORY_MENU_ITEMS);
     let current_model = state.current_model.lock_recover().clone();
-    let (shortcuts, hotkey_mode) = {
+    let (shortcuts, tap_shortcut) = {
         let cfg = state.cfg.lock_recover();
-        (cfg.editor_shortcuts().to_vec(), cfg.hotkey_mode.clone())
+        (cfg.shortcuts.clone(), cfg.tap_shortcut.clone())
     };
     let has_engine = state.engine_ready.load(Ordering::SeqCst);
 
@@ -280,7 +264,7 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
         let Some(h) = handles.as_ref() else { return };
 
         let _ = h.status.set_text(if has_engine {
-            format!("Greta Flow — {} ({hotkey_mode})", shortcuts.join(" / "))
+            "Greta Flow — Ready".to_string()
         } else {
             "No model — open Model ▸ to download one".to_string()
         });
@@ -308,8 +292,10 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
             }
         }
 
-        let _ = h.hold.set_checked(hotkey_mode == "hold");
-        let _ = h.tap.set_checked(hotkey_mode != "hold");
+        let _ = h
+            .hold
+            .set_text(format!("Hold to talk: {}", shortcuts.join(" / ")));
+        let _ = h.tap.set_text(format!("Tap to talk: {tap_shortcut}"));
         let mut model_listed = false;
         for ((name, label), item) in MODEL_CHOICES.iter().zip(&h.model_items) {
             let checked = *name == current_model;
@@ -355,9 +341,7 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
                 }
             }
         }
-        let _ = h
-            .hotkey_add
-            .set_enabled(hotkey_mode == "hold" && shortcuts.len() < MAX_SHORTCUTS);
+        let _ = h.hotkey_add.set_enabled(shortcuts.len() < MAX_SHORTCUTS);
     });
 
     *state.history_items.lock_recover() = recent;
@@ -385,10 +369,14 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         show_setup(app);
         return;
     }
-    if let Some(mode) = id.strip_prefix("hotkey-mode-") {
-        if let Err(error) = crate::commands::menu_set_hotkey_mode(app.clone(), mode.into()) {
-            log::warn!("{error}");
-        }
+    if id == "tap-shortcut" {
+        let accel = app
+            .state::<AppState>()
+            .cfg
+            .lock_recover()
+            .tap_shortcut
+            .clone();
+        crate::commands::menu_change_hotkey(app.clone(), accel);
         return;
     }
     if id == "add-hotkey" {
@@ -422,7 +410,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
             .state::<AppState>()
             .cfg
             .lock_recover()
-            .editor_shortcuts()
+            .shortcuts
             .get(idx)
             .cloned();
         if let Some(accel) = accel {

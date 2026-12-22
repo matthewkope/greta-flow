@@ -225,8 +225,8 @@ impl KeyFilter {
         code: u16,
         flags: u64,
         phase: Phase,
-        hold: u64,
-        tap: u64,
+        (hold, tap): (u64, u64),
+        repeat: bool,
     ) -> Decision {
         let mut result = Decision::default();
         let recording = match phase {
@@ -244,7 +244,7 @@ impl KeyFilter {
                 // into an app command, a second shortcut, or a typed letter.
                 if self.swallowed_keys & key != 0 || self.swallowed_flags & flags != 0 {
                     result.swallow = true;
-                } else if code == KeyCode::SPACE && recording.is_some() {
+                } else if !repeat && code == KeyCode::SPACE && recording.is_some() {
                     result.swallow = true;
                     result.input = recording.map(Input::StopTap);
                 }
@@ -323,9 +323,9 @@ fn spawn_fn_tap(app: AppHandle) {
                 let mut filter = filter.borrow_mut();
                 // A missing key-up (e.g. sleep) must never capture a later,
                 // unrelated keypress. Only auto-repeat continues a gesture.
-                if matches!(kind, CGEventType::KeyDown)
-                    && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
-                {
+                let repeat =
+                    event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
+                if matches!(kind, CGEventType::KeyDown) && !repeat {
                     filter.swallowed_keys &= !1u128.checked_shl(code.into()).unwrap_or(0);
                 }
                 let decision = filter.filter(
@@ -333,8 +333,11 @@ fn spawn_fn_tap(app: AppHandle) {
                     code,
                     event.get_flags().bits(),
                     phase,
-                    state.watched_flags.load(Ordering::SeqCst),
-                    state.tap_flag.load(Ordering::SeqCst),
+                    (
+                        state.watched_flags.load(Ordering::SeqCst),
+                        state.tap_flag.load(Ordering::SeqCst),
+                    ),
+                    repeat,
                 );
                 drop(filter);
                 if let Some(input) = decision.input {
@@ -481,10 +484,38 @@ mod tests {
     }
 
     #[test]
+    fn space_shortcut_repeat_does_not_stop_the_session_it_started() {
+        use CGEventType::*;
+        let mut filter = KeyFilter::default();
+        let mut space = |event, phase, repeat| {
+            filter.filter(event, KeyCode::SPACE, 0, phase, (CTRL, 0), repeat)
+        };
+        let tap = Phase::Recording { id: 7 };
+        assert_eq!(space(KeyDown, Phase::Idle, false), Decision::default());
+        assert_eq!(space(KeyDown, tap, true), Decision::default());
+        assert_eq!(space(KeyUp, tap, false), Decision::default());
+        assert_eq!(
+            space(KeyDown, tap, false),
+            Decision {
+                swallow: true,
+                input: Some(Input::StopTap(7))
+            }
+        );
+        assert_eq!(
+            space(KeyDown, tap, true),
+            Decision {
+                swallow: true,
+                input: None
+            }
+        );
+    }
+
+    #[test]
     fn tap_space_stop_swallows_repeats_and_key_up_but_no_further_typing() {
         use CGEventType::*;
         let mut filter = KeyFilter::default();
-        let mut space = |event, phase| filter.filter(event, KeyCode::SPACE, 0, phase, CTRL, 0);
+        let mut space =
+            |event, phase| filter.filter(event, KeyCode::SPACE, 0, phase, (CTRL, 0), false);
         let tap = Phase::Recording { id: 7 };
         let stop = space(KeyDown, tap);
         assert!(stop.swallow);
@@ -519,8 +550,9 @@ mod tests {
             (CTRL, KeyCode::RIGHT_CONTROL),
         ] {
             let mut filter = KeyFilter::default();
-            let mut send =
-                |event, code, flags, phase| filter.filter(event, code, flags, phase, CTRL, 0);
+            let mut send = |event, code, flags, phase| {
+                filter.filter(event, code, flags, phase, (CTRL, 0), false)
+            };
             let tap = Phase::Recording { id: 9 };
             let stop = send(FlagsChanged, code, flag, tap);
             assert!(stop.swallow);
@@ -557,8 +589,16 @@ mod tests {
         let mut filter = KeyFilter::default();
         let f = bare_modifier_flag("Fn").unwrap();
         let tap = Phase::Recording { id: 7 };
-        let mut send =
-            |flags, phase| filter.filter(FlagsChanged, KeyCode::FUNCTION, flags, phase, CTRL, f);
+        let mut send = |flags, phase| {
+            filter.filter(
+                FlagsChanged,
+                KeyCode::FUNCTION,
+                flags,
+                phase,
+                (CTRL, f),
+                false,
+            )
+        };
         assert_eq!(
             send(f, Phase::Idle),
             Decision {
