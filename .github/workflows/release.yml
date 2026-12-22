@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15 # Apple Silicon; Swift 6.4.2 toolchain installed below
+    runs-on: macos-latest # Apple Silicon; Swift 6.4.2 toolchain installed below
     defaults:
       run:
         working-directory: desktop/src-tauri
