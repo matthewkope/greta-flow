@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v2";
 
@@ -46,7 +47,11 @@ pub struct Config {
     /// Active push-to-talk shortcuts (up to 3). "Fn" means the Fn/Globe key;
     /// any other entry is a Tauri accelerator (e.g. "Cmd+Shift+Space").
     pub shortcuts: Vec<String>,
-    /// "toggle" (press to start/stop) or "hold" (push-to-talk).
+    /// Independent tap-to-talk binding. Existing shortcuts remain hold keys.
+    pub tap_shortcut: String,
+    pub show_recording_indicator: bool,
+    /// Last shortcut group viewed in the editor. In a recording snapshot
+    /// this is always overwritten by the binding that started that session.
     pub hotkey_mode: String,
     /// Optional recovery controls, configured independently of dictation keys.
     pub cancel_shortcut: Option<String>,
@@ -101,6 +106,8 @@ impl Default for Config {
             language: "en".into(),
             // Fn/Globe is the default push-to-talk key; users add up to 2 more.
             shortcuts: vec!["Fn".into()],
+            tap_shortcut: DEFAULT_TAP.into(),
+            show_recording_indicator: true,
             hotkey_mode: "toggle".into(),
             cancel_shortcut: None,
             retry_shortcut: None,
@@ -143,7 +150,51 @@ pub fn config_path() -> PathBuf {
         .join("config.json")
 }
 
+const DEFAULT_TAP: &str = "Alt+Shift+D";
+
+// A bare modifier fires before a chord using it reaches the shortcut plugin.
+pub fn uses_modifier(key: &Shortcut, modifier: &str) -> bool {
+    key.mods.contains(match modifier {
+        "Ctrl" => Modifiers::CONTROL,
+        "Cmd" => Modifiers::SUPER,
+        "Alt" => Modifiers::ALT,
+        "Shift" => Modifiers::SHIFT,
+        _ => return false,
+    })
+}
+
 impl Config {
+    fn default_tap(&self) -> String {
+        // Check aliases as well as bare modifiers already used for hold.
+        for candidate in [
+            DEFAULT_TAP,
+            "Cmd+Shift+D",
+            "Ctrl+Alt+D",
+            "F13",
+            "F14",
+            "F15",
+            "F16",
+            "F17",
+            "F18",
+            "F19",
+        ] {
+            let Ok(key) = candidate.parse::<Shortcut>() else {
+                continue;
+            };
+            let occupied = self
+                .shortcuts
+                .iter()
+                .chain(self.cancel_shortcut.iter())
+                .chain(self.retry_shortcut.iter())
+                .chain(self.recovery_shortcut.iter())
+                .any(|s| uses_modifier(&key, s) || s.parse::<Shortcut>().ok() == Some(key));
+            if !occupied {
+                return candidate.into();
+            }
+        }
+        DEFAULT_TAP.into()
+    }
+
     /// Opt-in `compatibility_paste` key (off by default), kept opaque in
     /// `extra` so no build rejects (and then resets) a config over its value.
     /// Only a literal `true` opts in. See `docs/COMPATIBILITY_PASTE.md`.
@@ -181,9 +232,7 @@ impl Config {
         Self::read_settings(&config_path(), false).unwrap_or_default()
     }
 
-    /// Older desktop builds wrote the hold default on unrelated saves (even
-    /// model selection). Migrate that file shape once. A minimal hand-written
-    /// config or a choice made through the new menu keeps its explicit mode.
+    /// Give legacy shortcut lists their own independent tap binding once.
     pub fn startup() -> Self {
         let path = config_path();
         match Self::read_settings(&path, true) {
@@ -209,23 +258,40 @@ impl Config {
         if cfg.model.is_empty() {
             cfg.model = DEFAULT_MODEL.into();
         }
-        if startup && cfg.hotkey_mode == "hold" && !cfg.extra.contains_key("hotkey_mode_version") {
-            let mut saved: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if ["shortcuts", "model", "icon_theme", "pause_punctuation_ms"]
+        let mut saved: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let legacy = saved.get("tap_shortcut").is_none();
+        if legacy {
+            cfg.tap_shortcut = cfg.default_tap();
+            saved["tap_shortcut"] = cfg.tap_shortcut.clone().into();
+        }
+        // Preserve the previous migration for readers of the old setting.
+        // It never changes which shortcuts start a hold recording.
+        let migrate_mode = cfg.hotkey_mode == "hold"
+            && !cfg.extra.contains_key("hotkey_mode_version")
+            && ["shortcuts", "model", "icon_theme", "pause_punctuation_ms"]
                 .iter()
-                .all(|key| saved.get(key).is_some())
-            {
-                // Only change the mode and marker, preserving unknown nested
-                // settings that a typed round trip could otherwise drop.
+                .all(|key| saved.get(key).is_some());
+        if startup && (legacy || migrate_mode) {
+            if migrate_mode {
                 saved["hotkey_mode"] = "toggle".into();
-                Self::write_settings(path, saved)?;
                 cfg.hotkey_mode = "toggle".into();
             }
+            Self::write_settings(path, saved)?;
         }
         Ok(cfg)
     }
 
-    pub fn set_hotkey_mode(&mut self, mode: &str) -> Result<(), String> {
+    // Compatibility with the original shortcut editor and practice screen.
+    // This selection never controls registration or dictation.
+    pub fn editor_shortcuts(&self) -> &[String] {
+        if self.hotkey_mode == "hold" {
+            &self.shortcuts
+        } else {
+            std::slice::from_ref(&self.tap_shortcut)
+        }
+    }
+
+    pub fn select_shortcut_group(&mut self, mode: &str) -> Result<(), String> {
         self.save_mode(mode, &config_path())
             .map_err(|e| format!("Couldn't save shortcut mode: {e}"))
     }
@@ -237,19 +303,42 @@ impl Config {
                 "Unknown shortcut mode",
             ));
         }
+        self.update_settings(path, |saved| saved["hotkey_mode"] = mode.into())?;
+        self.hotkey_mode = mode.into();
+        Ok(())
+    }
+
+    pub fn save_shortcuts(&self, path: &Path) -> std::io::Result<()> {
+        self.update_settings(path, |saved| {
+            saved["shortcuts"] = self.shortcuts.clone().into();
+            saved["tap_shortcut"] = self.tap_shortcut.clone().into();
+        })
+    }
+
+    pub fn set_indicator(&mut self, enabled: bool, path: &Path) -> std::io::Result<()> {
+        self.update_settings(path, |saved| {
+            saved["show_recording_indicator"] = enabled.into()
+        })?;
+        self.show_recording_indicator = enabled;
+        Ok(())
+    }
+
+    fn update_settings(
+        &self,
+        path: &Path,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> std::io::Result<()> {
         let mut saved: serde_json::Value = match std::fs::read(path) {
             Ok(bytes) => {
                 // Never replace a file we cannot load.
                 serde_json::from_slice::<Self>(&bytes)?;
                 serde_json::from_slice(&bytes)?
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::to_value(&*self)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::to_value(self)?,
             Err(e) => return Err(e),
         };
-        saved["hotkey_mode"] = mode.into();
-        Self::write_settings(path, saved)?;
-        self.hotkey_mode = mode.into();
-        Ok(())
+        edit(&mut saved);
+        Self::write_settings(path, saved)
     }
 
     /// Write the file atomically and report failures.
@@ -349,6 +438,54 @@ mod tests {
         assert!(live.save_mode("hold", &path).is_err());
         assert_eq!(live.hotkey_mode, "toggle");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad json");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_hold_keys_tap_binding_and_hidden_indicator_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("greta-controls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert!(Config::default().show_recording_indicator);
+        let occupied = Config {
+            shortcuts: vec!["Option+Shift+D".into(), "Cmd".into()],
+            retry_shortcut: Some("Control+Alt+D".into()),
+            ..Config::default()
+        };
+        assert_eq!(occupied.default_tap(), "F13");
+        for mode in ["hold", "toggle"] {
+            let old = serde_json::json!({
+                "shortcuts": ["Fn", "Ctrl+Space", "Ctrl"], "hotkey_mode": mode,
+                "hotkey_mode_version": 1, "history": {"future": true}
+            });
+            std::fs::write(&path, old.to_string()).unwrap();
+            let mut cfg = Config::read_settings(&path, true).unwrap();
+            assert_eq!(cfg.shortcuts, ["Fn", "Ctrl+Space", "Ctrl"]);
+            assert_eq!(cfg.tap_shortcut, DEFAULT_TAP);
+            if mode == "hold" {
+                assert_eq!(cfg.editor_shortcuts(), ["Fn", "Ctrl+Space", "Ctrl"]);
+            } else {
+                assert_eq!(cfg.editor_shortcuts(), [DEFAULT_TAP]);
+            }
+            assert!(cfg.show_recording_indicator);
+            cfg.set_indicator(false, &path).unwrap();
+            cfg.shortcuts[1] = "Ctrl+J".into();
+            cfg.tap_shortcut = "Alt+K".into();
+            cfg.save_shortcuts(&path).unwrap();
+            let mut next = Config::read_settings(&path, true).unwrap();
+            assert_eq!(next.shortcuts, ["Fn", "Ctrl+J", "Ctrl"]);
+            assert_eq!(next.tap_shortcut, "Alt+K");
+            assert!(!next.show_recording_indicator);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(disk["history"]["future"], true);
+            std::fs::write(&path, "bad json").unwrap();
+            assert!(next.set_indicator(true, &path).is_err());
+            assert!(!next.show_recording_indicator);
+            assert!(next.save_shortcuts(&path).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad json");
+        }
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

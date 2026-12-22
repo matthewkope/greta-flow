@@ -28,6 +28,14 @@ impl Phase {
         matches!(self, Self::Hold | Self::Recording { .. })
     }
 
+    fn visible(self, enabled: bool) -> Self {
+        if !enabled || self == Self::Hold {
+            Self::Idle
+        } else {
+            self
+        }
+    }
+
     pub fn started(id: u64, mode: &str) -> Self {
         if mode == "hold" {
             Self::Hold
@@ -147,11 +155,10 @@ pub(crate) fn publish(app: &AppHandle) {
 
 #[tauri::command]
 pub(crate) fn indicator_state(app: AppHandle) -> Phase {
-    let phase = *app.state::<AppState>().phase.lock_recover();
-    match phase {
-        Phase::Hold => Phase::Idle,
-        other => other,
-    }
+    let state = app.state::<AppState>();
+    let phase = *state.phase.lock_recover();
+    let enabled = state.cfg.lock_recover().show_recording_indicator;
+    phase.visible(enabled)
 }
 
 #[tauri::command]
@@ -166,5 +173,21 @@ pub(crate) fn indicator_level(app: AppHandle, id: u64) -> f32 {
 
 #[tauri::command]
 pub(crate) fn indicator_stop(app: AppHandle, id: u64) {
-    crate::hotkey::handle_input(&app, crate::hotkey::Input::Click(id));
+    crate::hotkey::handle_input(&app, crate::hotkey::Input::StopTap(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_the_panel_hides_both_tap_phases_without_changing_recording_state() {
+        for phase in [Phase::Recording { id: 1 }, Phase::Transcribing { id: 1 }] {
+            assert_eq!(phase.visible(false), Phase::Idle);
+            assert_eq!(phase.visible(true), phase);
+        }
+        assert_eq!(Phase::Hold.visible(true), Phase::Idle);
+        assert_eq!(Phase::Hold.visible(false), Phase::Idle);
+        assert!(Phase::Hold.recording());
+    }
 }

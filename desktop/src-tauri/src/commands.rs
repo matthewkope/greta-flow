@@ -99,9 +99,12 @@ pub(crate) struct MenuState {
     status: String,
     models: Vec<MenuChoice>,
     custom_model: Option<String>,
-    /// Active push-to-talk shortcuts, in order (first is the default Fn).
+    /// Selected editor group, followed by both independently active bindings.
     shortcuts: Vec<String>,
     hotkey_mode: String,
+    hold_shortcuts: Vec<String>,
+    tap_shortcut: String,
+    show_recording_indicator: bool,
     /// Whether another shortcut can still be added (fewer than MAX_SHORTCUTS).
     can_add_shortcut: bool,
     recent: Vec<String>,
@@ -112,8 +115,16 @@ pub(crate) struct MenuState {
 pub(crate) fn menu_state(app: AppHandle) -> MenuState {
     let state = app.state::<AppState>();
     let current_model = state.current_model.lock_recover().clone();
-    let shortcuts = state.shortcuts.lock_recover().clone();
-    let hotkey_mode = state.cfg.lock_recover().hotkey_mode.clone();
+    let (shortcuts, hotkey_mode, hold_shortcuts, tap_shortcut, show_recording_indicator) = {
+        let cfg = state.cfg.lock_recover();
+        (
+            cfg.editor_shortcuts().to_vec(),
+            cfg.hotkey_mode.clone(),
+            cfg.shortcuts.clone(),
+            cfg.tap_shortcut.clone(),
+            cfg.show_recording_indicator,
+        )
+    };
     let has_engine = state.engine_ready.load(Ordering::SeqCst);
     let recent = history::recent(HISTORY_MENU_ITEMS);
 
@@ -150,17 +161,32 @@ pub(crate) fn menu_state(app: AppHandle) -> MenuState {
         },
         models,
         custom_model,
-        can_add_shortcut: shortcuts.len() < MAX_SHORTCUTS,
+        can_add_shortcut: hotkey_mode == "hold" && shortcuts.len() < MAX_SHORTCUTS,
         shortcuts,
         hotkey_mode,
+        hold_shortcuts,
+        tap_shortcut,
+        show_recording_indicator,
         recent,
     }
 }
 
 #[tauri::command]
+pub(crate) fn menu_set_recording_indicator(app: AppHandle, enabled: bool) -> Result<(), String> {
+    app.state::<AppState>()
+        .cfg
+        .lock_recover()
+        .set_indicator(enabled, &crate::config::config_path())
+        .map_err(|e| format!("Couldn’t save indicator setting: {e}"))?;
+    crate::indicator::publish(&app);
+    refresh_menu(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) fn menu_set_hotkey_mode(app: AppHandle, mode: String) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let result = state.cfg.lock_recover().set_hotkey_mode(&mode);
+    let result = state.cfg.lock_recover().select_shortcut_group(&mode);
     // Restore the checkmarks from live state even if persistence failed.
     refresh_menu(&app);
     result
@@ -335,11 +361,12 @@ pub(crate) fn apply_custom_hotkey(app: AppHandle, accel: String) -> Result<(), S
         .state::<AppState>()
         .pending_replace
         .lock_recover()
-        .take();
+        .clone();
     match target {
         Some(old) => change_shortcut(&app, &old, &accel)?,
         None => add_shortcut(&app, &accel)?,
     }
+    *app.state::<AppState>().pending_replace.lock_recover() = None;
     if let Some(window) = app.get_webview_window("hotkey") {
         let _ = window.close();
     }

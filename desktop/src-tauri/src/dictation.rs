@@ -8,7 +8,7 @@ use crate::{audio, inject, metrics, session, streaming, AppState};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager};
 
-pub(crate) fn start_recording(app: &AppHandle) {
+pub(crate) fn start_recording(app: &AppHandle, mode: crate::hotkey::Mode) {
     let state = app.state::<AppState>();
     if state.processing.load(Ordering::SeqCst) || state.is_recording() {
         return;
@@ -27,7 +27,8 @@ pub(crate) fn start_recording(app: &AppHandle) {
         }
         return;
     }
-    let snapshot = state.cfg.lock_recover().clone();
+    let mut snapshot = state.cfg.lock_recover().clone();
+    snapshot.hotkey_mode = mode.as_str().into();
     // Bind tap mode to the foreground process before scheduling any UI or AX
     // work. A delayed capture must never redirect the paragraph to another app.
     let tap_pid = (snapshot.hotkey_mode != "hold").then(inject::frontmost_pid);

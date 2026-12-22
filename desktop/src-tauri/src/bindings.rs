@@ -1,13 +1,17 @@
 //! Validate shortcut plans before changing live bindings. Native registration
 //! failures leave the previous dispatch table intact.
 use crate::locks::MutexExt;
-use crate::{config::Config, hotkey::bare_modifier_flag};
+use crate::{
+    config::{uses_modifier, Config},
+    hotkey::bare_modifier_flag,
+};
 use std::sync::{Arc, Mutex};
-use tauri_plugin_global_shortcut::Shortcut;
+use tauri_plugin_global_shortcut::{Code, Shortcut};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Dictate,
+    Hold,
+    Tap,
     Cancel,
     Retry,
     Recover,
@@ -17,29 +21,52 @@ pub enum Action {
 pub struct Plan {
     pub shortcuts: Vec<(Shortcut, Action)>,
     pub watched: u64,
+    pub tap_flag: u64,
 }
 impl Plan {
     fn add(&mut self, key: &str, action: Action) -> Result<(), String> {
         if let Some(flag) = bare_modifier_flag(key) {
-            if action != Action::Dictate {
+            if !matches!(action, Action::Hold | Action::Tap) {
                 return Err("Recovery controls require an accelerator, not a bare modifier".into());
             }
-            if self.watched & flag != 0 {
+            if (self.watched | self.tap_flag) & flag != 0 {
                 return Err("Shortcut bindings must be distinct".into());
             }
-            self.watched |= flag;
+            if action == Action::Tap {
+                if self
+                    .shortcuts
+                    .iter()
+                    .any(|(bound, action)| *action == Action::Hold && uses_modifier(bound, key))
+                {
+                    return Err("That modifier starts a hold shortcut".into());
+                }
+                self.tap_flag = flag;
+            } else {
+                self.watched |= flag;
+            }
             return Ok(());
         }
         let shortcut = key.parse::<Shortcut>().map_err(|e| e.to_string())?;
         if self.shortcuts.iter().any(|(bound, _)| *bound == shortcut) {
             return Err("Shortcut bindings must be distinct".into());
         }
+        if action == Action::Tap
+            && ["Ctrl", "Alt", "Cmd", "Shift"].iter().any(|m| {
+                self.watched & bare_modifier_flag(m).unwrap_or_default() != 0
+                    && uses_modifier(&shortcut, m)
+            })
+        {
+            return Err("A modifier in that shortcut already starts hold to talk".into());
+        }
+        if shortcut.key == Code::Space && shortcut.mods.is_empty() {
+            return Err("Use Space with a modifier so you can still type spaces".into());
+        }
         self.shortcuts.push((shortcut, action));
         Ok(())
     }
     fn build(cfg: &Config, skip_invalid: bool) -> Result<Self, String> {
         let mut plan = Self::default();
-        let entries = cfg.shortcuts.iter().map(|s| (s, Action::Dictate)).chain(
+        let entries = cfg.shortcuts.iter().map(|s| (s, Action::Hold)).chain(
             [
                 (&cfg.cancel_shortcut, Action::Cancel),
                 (&cfg.retry_shortcut, Action::Retry),
@@ -48,7 +75,7 @@ impl Plan {
             .into_iter()
             .filter_map(|(key, action)| key.as_ref().map(|key| (key, action))),
         );
-        for (key, action) in entries {
+        for (key, action) in entries.chain([(&cfg.tap_shortcut, Action::Tap)]) {
             if let Err(e) = plan.add(key, action) {
                 if !skip_invalid {
                     return Err(e);
@@ -114,6 +141,7 @@ impl Bindings {
         plan: &Plan,
         mut register: impl FnMut(Shortcut) -> Result<(), String>,
         mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
+        persist: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         // Acquire new native registrations before removing any working binding.
         for &(shortcut, _) in &plan.shortcuts {
@@ -124,6 +152,11 @@ impl Bindings {
                 }
                 self.registered.push(shortcut);
             }
+        }
+        // A failed write must leave the previous live bindings usable.
+        if let Err(error) = persist() {
+            self.cleanup(&mut unregister);
+            return Err(error);
         }
         // All callbacks dispatch through this table; changing a key's action
         // does not require an unregister/register gap.
@@ -154,6 +187,75 @@ mod tests {
     }
 
     #[test]
+    fn hold_and_tap_register_together_and_cannot_shadow_one_another() {
+        let mut cfg = Config {
+            shortcuts: vec!["Fn".into(), "Ctrl+Space".into(), "Ctrl".into()],
+            ..Default::default()
+        };
+        let plan = Plan::validate(&cfg).unwrap();
+        assert_eq!(
+            plan.watched,
+            bare_modifier_flag("Fn").unwrap() | bare_modifier_flag("Ctrl").unwrap()
+        );
+        assert_eq!(plan.tap_flag, 0);
+        let mut bindings = Bindings::default();
+        bindings.startup(&plan, |_| Ok(()));
+        assert_eq!(
+            bindings.dispatch.action(&sc("Ctrl+Space")),
+            Some(Action::Hold)
+        );
+        assert_eq!(
+            bindings.dispatch.action(&sc("Alt+Shift+D")),
+            Some(Action::Tap)
+        );
+        for bad in ["Fn", "Ctrl", "Control+Space", "Ctrl+K", "Space"] {
+            cfg.tap_shortcut = bad.into();
+            assert!(Plan::validate(&cfg).is_err(), "{bad}");
+        }
+        cfg.tap_shortcut = "Alt".into();
+        assert_eq!(
+            Plan::validate(&cfg).unwrap().tap_flag,
+            bare_modifier_flag("Alt").unwrap()
+        );
+        cfg.shortcuts = vec!["Alt+K".into()];
+        assert!(Plan::validate(&cfg).is_err());
+    }
+
+    #[test]
+    fn failed_save_rolls_back_tap_change_without_losing_hold() {
+        let mut cfg = Config {
+            shortcuts: vec!["Ctrl+Space".into()],
+            ..Default::default()
+        };
+        let mut bindings = Bindings::default();
+        bindings.startup(&Plan::validate(&cfg).unwrap(), |_| Ok(()));
+        cfg.tap_shortcut = "Alt+K".into();
+        let next = Plan::validate(&cfg).unwrap();
+        let mut removed = Vec::new();
+        assert!(bindings
+            .apply(
+                &next,
+                |_| Ok(()),
+                |key| {
+                    removed.push(key);
+                    Ok(())
+                },
+                || Err("disk full".into())
+            )
+            .is_err());
+        assert_eq!(removed, [sc("Alt+K")]);
+        assert_eq!(bindings.dispatch.action(&sc("Alt+K")), None);
+        assert_eq!(
+            bindings.dispatch.action(&sc("Alt+Shift+D")),
+            Some(Action::Tap)
+        );
+        assert_eq!(
+            bindings.dispatch.action(&sc("Ctrl+Space")),
+            Some(Action::Hold)
+        );
+    }
+
+    #[test]
     fn invalid_and_colliding_recovery_keys_are_skipped_only_at_startup() {
         for bad in [
             "Fn",
@@ -174,8 +276,9 @@ mod tests {
             assert_eq!(
                 startup.shortcuts,
                 vec![
-                    (sc("Ctrl+Alt+R"), Action::Dictate),
-                    (sc("Ctrl+Alt+C"), Action::Recover)
+                    (sc("Ctrl+Alt+R"), Action::Hold),
+                    (sc("Ctrl+Alt+C"), Action::Recover),
+                    (sc("Alt+Shift+D"), Action::Tap)
                 ]
             );
         }
@@ -185,7 +288,13 @@ mod tests {
             ..Default::default()
         };
         assert!(Plan::validate(&cfg).is_err());
-        assert_eq!(Plan::startup(&cfg).shortcuts.len(), 1);
+        assert_eq!(
+            Plan::startup(&cfg).shortcuts,
+            vec![
+                (sc("Ctrl+Alt+C"), Action::Cancel),
+                (sc("Alt+Shift+D"), Action::Tap)
+            ]
+        );
     }
 
     #[test]
@@ -207,7 +316,7 @@ mod tests {
         });
         assert_eq!(
             bindings.dispatch.action(&sc("Ctrl+Alt+D")),
-            Some(Action::Dictate)
+            Some(Action::Hold)
         );
         assert_eq!(bindings.dispatch.action(&sc("Ctrl+Alt+C")), None);
         assert_eq!(
@@ -220,8 +329,9 @@ mod tests {
     fn failed_reload_keeps_old_dispatch_and_rolls_back_added_keys() {
         let mut bindings = Bindings::default();
         let old = Plan {
-            shortcuts: vec![(sc("Ctrl+Alt+D"), Action::Dictate)],
+            shortcuts: vec![(sc("Ctrl+Alt+D"), Action::Hold)],
             watched: 0,
+            tap_flag: 0,
         };
         bindings.startup(&old, |_| Ok(()));
         let replacement = Plan {
@@ -230,6 +340,7 @@ mod tests {
                 (sc("Ctrl+Alt+R"), Action::Recover),
             ],
             watched: 0,
+            tap_flag: 0,
         };
         let mut removed = vec![];
         let dispatch = bindings.dispatch.clone();
@@ -239,7 +350,7 @@ mod tests {
                 |key| {
                     // Callbacks can read the old dispatch table even while
                     // registration is in progress, without taking its lock.
-                    assert_eq!(dispatch.action(&sc("Ctrl+Alt+D")), Some(Action::Dictate));
+                    assert_eq!(dispatch.action(&sc("Ctrl+Alt+D")), Some(Action::Hold));
                     assert_eq!(dispatch.action(&sc("Ctrl+Alt+C")), None);
                     if key == sc("Ctrl+Alt+R") {
                         Err("occupied".into())
@@ -248,10 +359,11 @@ mod tests {
                     }
                 },
                 |key| {
-                    assert_eq!(dispatch.action(&sc("Ctrl+Alt+D")), Some(Action::Dictate));
+                    assert_eq!(dispatch.action(&sc("Ctrl+Alt+D")), Some(Action::Hold));
                     removed.push(key);
                     Ok(())
-                }
+                },
+                || panic!("registration failed before save"),
             )
             .is_err());
         assert_eq!(bindings.active, old.shortcuts);
@@ -264,20 +376,23 @@ mod tests {
         let mut bindings = Bindings::default();
         bindings.startup(
             &Plan {
-                shortcuts: vec![(sc("Ctrl+Alt+D"), Action::Dictate)],
+                shortcuts: vec![(sc("Ctrl+Alt+D"), Action::Hold)],
                 watched: 0,
+                tap_flag: 0,
             },
             |_| Ok(()),
         );
         let changed = Plan {
             shortcuts: vec![(sc("Ctrl+Alt+D"), Action::Recover)],
             watched: 0,
+            tap_flag: 0,
         };
         bindings
             .apply(
                 &changed,
                 |_| panic!("already registered"),
                 |_| panic!("still active"),
+                || Ok(()),
             )
             .unwrap();
         assert_eq!(
@@ -289,6 +404,7 @@ mod tests {
                 &Plan::default(),
                 |_| panic!(),
                 |_| Err("native failure".into()),
+                || Ok(()),
             )
             .unwrap();
         assert_eq!(bindings.dispatch.action(&sc("Ctrl+Alt+D")), None);
@@ -297,6 +413,7 @@ mod tests {
                 &changed,
                 |_| panic!("tracked registration reused"),
                 |_| panic!(),
+                || Ok(()),
             )
             .unwrap();
         assert_eq!(

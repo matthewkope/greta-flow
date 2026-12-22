@@ -8,7 +8,7 @@ Parakeet v2 by default, and the text is typed straight into whatever app has foc
 editor, browser, chat, anywhere.
 
 - 👧 **Greta lives in the menu bar** — a white Greta when idle; while recording she shows a black badge, next to macOS's own orange mic indicator
-- 🎙️ **Push-to-talk or toggle** — hold a key to talk, or tap to start/stop; the **Fn / 🌐 Globe** key works as a hotkey, and you can have up to 3 shortcuts
+- 🎙️ **Hold or tap to talk** — use up to three hold shortcuts and a separate tap shortcut at the same time.
 - ✍️ **Speech-aware grammar** — pausing while you speak inserts a period; filler
   words ("um", "uh") are removed automatically
 - 📋 **Spoken lists** — "one, buy milk… two, walk the dog" becomes a real
@@ -159,15 +159,17 @@ until a model is ready). To get going:
    The Greta icon shows a **↓** while it downloads.
 2. **Grant permissions** under System Settings ▸ Privacy & Security — the setup
    window has a button for each: **Microphone** (to hear you), **Accessibility**
-   (to type the text), and **Input Monitoring** (to detect the Fn key).
-3. Click in a text field and **tap 🌐 Globe/Fn**. Speak while the floating
-   waveform is visible. Tap again or click **Stop**. Greta shows **Transcribing…**
-   and inserts the dictation as one paragraph at the original cursor.
+   (to insert text and swallow stop keys), and **Input Monitoring** (to
+   detect keyboard events).
+3. Click in a text field. Hold **🌐 Globe/Fn** while speaking and release
+   to insert. For hands-free recording, press **Option+Shift+D** once.
+   Stop with the same shortcut, Space, Command, Control, or the waveform's
+   **Stop** button. Greta inserts the tap dictation as one paragraph.
 
-Choose **Hold to talk** or **Tap to start/stop** in **Settings** or the menu
-bar’s **Dictation Shortcuts** submenu. The choice applies to your next
-recording and survives a restart. In hold mode, press to record and release
-to insert.
+Both modes stay active. In **Settings** or the menu bar’s **Dictation
+Shortcuts** submenu, select the group you want to edit and click a shortcut
+to change it. Changes survive a restart. If you already use the default
+tap shortcut, check the tap group for the alternate binding.
 
 You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 
@@ -177,6 +179,7 @@ You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 | with ! | no model yet — open the setup guide / Model menu |
 | with ↓ | downloading a model |
 | **black badge** (+ macOS orange mic) | recording — tap again or click Stop (release in hold mode) |
+| with … | transcribing |
 | with ✕ | model failed to load (check the log) |
 
 The macOS **orange microphone** indicator that appears while recording is the
@@ -192,7 +195,8 @@ hidden.
   "model": "parakeet-tdt-0.6b-v2",
   "language": "en",
   "shortcuts": ["Fn"],
-  "hotkey_mode": "toggle",
+  "tap_shortcut": "Alt+Shift+D",
+  "show_recording_indicator": true,
   "pause_punctuation_ms": 700,
   "remove_fillers": true,
   "auto_lists": true,
@@ -213,10 +217,13 @@ hidden.
   `large-v3-turbo-q5_0` (~547 MB), `large-v3-turbo` (~1.6 GB),
   `small` (~466 MB), `base` (~142 MB) — or an absolute path to a local
   `.bin`/`.gguf` model file (also selectable via **Model ▸ Model from File…**)
-- `hotkey_mode` defaults to `"toggle"` (tap to start/stop). Choose `"hold"` for
-  push-to-talk. On upgrade, the old desktop app’s saved hold default switches
-  to tap once. Choose **Hold to talk** to keep using hold after the upgrade.
-- `shortcuts`: up to **3** dictation hotkeys; the default is the **Fn / 🌐
+- `tap_shortcut` starts or stops hands-free recording. The default is
+  `"Alt+Shift+D"`. Avoid using a bare hold shortcut as one of its modifiers.
+- `show_recording_indicator` defaults to `true`. Set it to `false` to hide
+  the floating waveform. Greta still shows recording and transcription
+  in the menu bar.
+- `shortcuts` keeps your existing keys as hold shortcuts on upgrade. You
+  can have up to **3** hold shortcuts. The default is the **Fn / 🌐
   Globe** key (`"Fn"`). Each is a [Tauri accelerator](https://v2.tauri.app/learn/global-shortcut/)
   like `"Cmd+Shift+D"`, except `"Fn"` which is the special Globe key. Add, change
   (click a shortcut to re-record it), or remove them from the window's

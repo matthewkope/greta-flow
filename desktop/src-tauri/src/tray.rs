@@ -76,7 +76,7 @@ pub(crate) fn set_tray_state_on_main(app: &AppHandle, state: TrayState) {
         TrayState::Idle => (ICON_IDLE, ""),
         TrayState::Downloading => (ICON_IDLE, "↓"),
         TrayState::Recording => (ICON_RECORDING, ""),
-        TrayState::Transcribing => (ICON_IDLE, ""),
+        TrayState::Transcribing => (ICON_IDLE, "…"),
         TrayState::NeedsModel => (ICON_IDLE, "!"),
         TrayState::Error => (ICON_IDLE, "✕"),
     };
@@ -268,9 +268,11 @@ pub(crate) fn refresh_menu(app: &AppHandle) {
 pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
     let state = app.state::<AppState>();
     let recent = history::recent(HISTORY_MENU_ITEMS);
-    let shortcuts = state.shortcuts.lock_recover().clone();
     let current_model = state.current_model.lock_recover().clone();
-    let hotkey_mode = state.cfg.lock_recover().hotkey_mode.clone();
+    let (shortcuts, hotkey_mode) = {
+        let cfg = state.cfg.lock_recover();
+        (cfg.editor_shortcuts().to_vec(), cfg.hotkey_mode.clone())
+    };
     let has_engine = state.engine_ready.load(Ordering::SeqCst);
 
     MENU_HANDLES.with(|handles| {
@@ -353,7 +355,9 @@ pub(crate) fn refresh_menu_on_main(app: &AppHandle) {
                 }
             }
         }
-        let _ = h.hotkey_add.set_enabled(shortcuts.len() < MAX_SHORTCUTS);
+        let _ = h
+            .hotkey_add
+            .set_enabled(hotkey_mode == "hold" && shortcuts.len() < MAX_SHORTCUTS);
     });
 
     *state.history_items.lock_recover() = recent;
@@ -388,7 +392,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
         return;
     }
     if id == "add-hotkey" {
-        open_hotkey_window(app);
+        crate::commands::menu_record_hotkey(app.clone());
         return;
     }
     if let Some(view) = id.strip_prefix("open-") {
@@ -416,8 +420,9 @@ pub(crate) fn on_menu_event(app: &AppHandle, id: &str) {
     {
         let accel = app
             .state::<AppState>()
-            .shortcuts
+            .cfg
             .lock_recover()
+            .editor_shortcuts()
             .get(idx)
             .cloned();
         if let Some(accel) = accel {
