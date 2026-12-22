@@ -4,15 +4,15 @@
 
 Greta Flow is an open-source voice dictation app in the spirit of Wispr Flow:
 a global hotkey starts recording, your speech is transcribed locally with
-Parakeet v2 by default, and the text is typed straight into whatever app has focus — your
-editor, browser, chat, anywhere.
+Parakeet v2 by default, and Greta pastes the result into the app where you
+started recording.
 
 - 👧 **Greta lives in the menu bar** — a white Greta when idle; while recording she shows a black badge, next to macOS's own orange mic indicator
 - 🎙️ **Push-to-talk or toggle** — hold a key to talk, or tap to start/stop; the **Fn / 🌐 Globe** key works as a hotkey, and you can have up to 3 shortcuts
 - ✍️ **Speech-aware grammar** — pausing while you speak inserts a period; filler
   words ("um", "uh") are removed automatically
 - 📋 **Spoken lists** — "one, buy milk… two, walk the dog" becomes a real
-  numbered list, typed line by line
+  numbered list in history. Paste puts the items on one line
 - 📖 **Personal dictionary** — map misheard forms ("Matthew Cope") to the
   spelling you want ("Matthew Kope"); edit it from the menu's **Words** section
 - 🔤 **Spoken shortcuts** — say a phrase like "my email" and its saved text is
@@ -174,6 +174,7 @@ You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 | Menu bar (Greta icon) | Meaning |
 |---|---|
 | white Greta | idle, ready |
+| Not pasted | open the tray to copy the last dictation |
 | with ! | no model yet — open the setup guide / Model menu |
 | with ↓ | downloading a model |
 | **black badge** (+ macOS orange mic) | recording — tap again or click Stop (release in hold mode) |
@@ -182,6 +183,26 @@ You can reopen the guide anytime from the menu's **Run Setup Again…** item.
 The macOS **orange microphone** indicator that appears while recording is the
 system's own privacy indicator — it's not part of Greta Flow and can't be
 hidden.
+
+### Paste everywhere
+
+Starting in 0.6.0, Greta uses one **Cmd+V** by default in external apps and
+websites, even without an Accessibility caret. Keep the intended field focused.
+Greta never sends Return or retries. It flattens line breaks to spaces and
+refuses a changed app, known password field or Secure Input.
+
+Greta briefly saves your clipboard in memory. Other apps and clipboard
+managers can read the transcript. Greta restores the previous items after a
+request or a longer delay if nothing requests the text, unless you copied
+something else. A late paste can still pick up restored or newer content.
+If the clipboard is concealed, too large or unsafe to save, Greta leaves it
+alone and uses a safe captured Accessibility or typing target if available.
+Turn off **Settings → Paste everywhere** to use those older routes only.
+
+A request does not confirm insertion. If nobody requests the text or delivery
+is refused, use **Not pasted — copy last dictation** in the menu bar before
+recording again, or **History → Copy** if history is enabled.
+See [clipboard privacy, timing and limits](docs/COMPATIBILITY_PASTE.md).
 
 ### Configuration
 

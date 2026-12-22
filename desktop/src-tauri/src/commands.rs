@@ -301,7 +301,7 @@ pub(crate) fn download_recommended_model(app: AppHandle) {
     }
 }
 
-/// Teams compatibility paste opt-in (off by default). Read once per
+/// Paste everywhere (on by default). Read once per
 /// recording at key-down, so a change applies to the next dictation.
 #[tauri::command]
 pub(crate) fn compatibility_paste_state(app: AppHandle) -> bool {
@@ -312,14 +312,15 @@ pub(crate) fn compatibility_paste_state(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub(crate) fn compatibility_paste_set(app: AppHandle, enabled: bool) -> bool {
+pub(crate) fn compatibility_paste_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
     let mut cfg = crate::config::Config::load();
     cfg.set_compatibility_paste(enabled);
-    cfg.save();
+    cfg.try_save()
+        .map_err(|_| "Could not save Paste everywhere")?;
     let state = app.state::<AppState>();
     let mut live = state.cfg.lock_recover();
     live.set_compatibility_paste(enabled);
-    live.compatibility_paste()
+    Ok(live.compatibility_paste())
 }
 
 #[tauri::command]
